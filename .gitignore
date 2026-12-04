@@ -1,8 +1,12 @@
 node_modules/
+bun.lockb
+.env
+.env.*
+!.env.example
+data/
+config.json
+*.log
 .wwebjs_auth/
 .wwebjs_cache/
 .chrome/
-config.json
-.env
-data/
-assets/
+/apps/discord/assets/

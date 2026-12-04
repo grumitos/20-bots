@@ -1,25 +1,19 @@
 {
-  "name": "whatsapp-bot",
-  "version": "3.0.0",
+  "name": "bots",
   "private": true,
   "type": "module",
+  "workspaces": ["core", "apps/discord", "apps/whatsapp"],
   "scripts": {
-    "start": "bun src/main.ts",
-    "test": "bun test",
-    "check": "tsc --noEmit",
-    "setup": "puppeteer browsers install chrome-headless-shell@stable --path .chrome"
-  },
-  "dependencies": {
-    "@anthropic-ai/sdk": "0.134.0",
-    "qrcode-terminal": "0.12.0",
-    "whatsapp-web.js": "1.34.7"
-  },
-  "overrides": {
-    "puppeteer": "24.38.0"
+    "test": "bun test apps/discord && bun --cwd apps/whatsapp test",
+    "check": "tsc --noEmit -p core && tsc --noEmit -p apps/discord && tsc --noEmit -p apps/whatsapp",
+    "start:discord": "bun --cwd apps/discord start",
+    "start:whatsapp": "bun --cwd apps/whatsapp start"
   },
   "devDependencies": {
     "@types/bun": "1.4.3",
-    "@types/qrcode-terminal": "0.12.2",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "puppeteer": "24.38.0"
   }
 }

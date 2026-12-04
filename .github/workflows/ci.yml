@@ -12,6 +12,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -19,9 +21,6 @@ jobs:
           bun-version: 1.4.2
       - name: Instalar ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Instalar dependencias
-        run: bun install --frozen-lockfile
-        env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
+      - run: bun install --frozen-lockfile
       - run: bun run check
-      - run: bun test
+      - run: bun run test
