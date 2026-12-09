@@ -1,0 +1,76 @@
+{
+  "dataDir": "data",
+  "timeZone": "America/Mexico_City",
+  "locale": "es-MX",
+  "owners": [
+    "123456789012345678"
+  ],
+  "people": {
+    "123456789012345680": {
+      "access": "allow",
+      "replies": "unlimited"
+    }
+  },
+  "limits": {
+    "replies": {
+      "max": 10,
+      "hours": 1
+    },
+    "conversation": {
+      "max": 20,
+      "hours": 24
+    },
+    "chatReplies": {
+      "max": 60,
+      "hours": 1
+    },
+    "chatConversation": {
+      "max": 5,
+      "hours": 1
+    }
+  },
+  "channels": {
+    "123456789012345681": {
+      "members": "listed",
+      "people": {
+        "123456789012345680": "allow"
+      },
+      "limits": {
+        "replies": {
+          "max": 5,
+          "hours": 1
+        }
+      }
+    }
+  },
+  "guilds": {
+    "123456789012345683": {
+      "members": "everyone",
+      "limits": {
+        "chatReplies": {
+          "max": 100,
+          "hours": 1
+        }
+      }
+    }
+  },
+  "textReplies": {
+    "hola": "¡Hola!"
+  },
+  "quickReplies": {
+    "reglas": "Sean amables y no envíen spam."
+  },
+  "mediaReplies": {
+    "gaspi": {
+      "audio": "gaspi.ogg",
+      "video": "gaspi.mp4",
+      "audioAsVoice": true
+    }
+  },
+  "stickers": {},
+  "audios": {},
+  "celebrations": {},
+  "ai": {
+    "enabled": false
+  }
+}

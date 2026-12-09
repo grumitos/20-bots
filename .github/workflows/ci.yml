@@ -12,16 +12,29 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      - name: Instalar ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Instalar dependencias
-        run: bun install --frozen-lockfile
+      - name: Instalar FFmpeg 9.1
         env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
+          FFMPEG_RELEASE: autobuild-2026-12-07-13-42
+          FFMPEG_ASSET: ffmpeg-n9.1-12-g79619c55e3-linux64-gpl-9.1.tar.xz
+          FFMPEG_SHA256: 1457804afa34a9fd0b68b1736ca6c76d0c36cb91748e3128e53d32adb2ed4a11
+        run: |
+          archive="$RUNNER_TEMP/$FFMPEG_ASSET"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$FFMPEG_RELEASE/$FFMPEG_ASSET" \
+            --output "$archive"
+          echo "$FFMPEG_SHA256  $archive" | sha256sum --check -
+          mkdir -p "$RUNNER_TEMP/ffmpeg-bin"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/ffmpeg-bin" --strip-components=2 \
+            --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+          echo "$RUNNER_TEMP/ffmpeg-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/ffmpeg-bin/ffmpeg" -version
+      - run: bun install --frozen-lockfile
       - run: bun run check
-      - run: bun test
+      - run: bun run test

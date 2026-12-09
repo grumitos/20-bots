@@ -1,0 +1,14 @@
+{
+  "name": "@bots/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./links": "./src/links/index.ts",
+    "./ai/prompts.json": "./src/ai/prompts.json",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "0.134.0"
+  }
+}
