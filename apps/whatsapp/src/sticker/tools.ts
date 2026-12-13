@@ -6,7 +6,7 @@ import { SIZE } from "@bots/core/media";
 import { probe, toWebp, withStickerEncodingSlot, type Focus, type Ratio } from "@bots/core/webp";
 
 export const MAX_SECONDS = 9.5;
-export const MAX_AUDIO_SECONDS = 10;
+const MAX_AUDIO_SECONDS = 10;
 const PROFILE = {
   size: SIZE,
   seconds: MAX_SECONDS,

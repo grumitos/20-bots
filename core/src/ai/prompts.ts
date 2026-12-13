@@ -17,7 +17,7 @@ type Turn = { now: number; memory: string | null; personas: string[]; recent: Ch
 type Call = Turn & { label: string; text: string; quote?: ChatLine | null; attachment?: string };
 
 // Todo texto de la gente va escapado: sin "<" ni ">" ni sus parecidos, sin control ni teléfonos
-export function clean(text: unknown, max: number) {
+function clean(text: unknown, max: number) {
   const safe = String(text ?? "")
     .normalize("NFKC")
     .replace(/[\r\u0085\p{Zl}\p{Zp}]/gu, "\n")
@@ -87,7 +87,8 @@ export function memoryBlock(chat: ChatState, now: number) {
   const by = oneLine(chat.name?.byLabel, 30);
   const lines = [name ? `Tu nombre en este grupo es ${name} (te lo puso ${by}).` : ""];
   if (!name) lines[0] = "Todavía no tienes nombre en este grupo.";
-  const change = chat.nameChange;
+  const change =
+    chat.nameChange && now - chat.nameChange.at <= 24 * HOUR_MS ? chat.nameChange : null;
   const proposer = oneLine(change?.byLabel, 30);
   const proposed = oneLine(change?.value, 20);
   const pending = `${proposer} propone «${proposed}» y tiene que aprobarlo ${by}.`;
@@ -145,7 +146,7 @@ export function parseConsolidation(text: string) {
     const match = /^\s*(?:(GRUPO|RESUMEN)|PERSONA\s+(.+?))\s*:\s*(.*)$/i.exec(line);
     const person = match?.[2]?.replace(/^["«']|["»']$/g, "");
     const extra = !match && line.trim() && !/^\s*NADA\s*$/i.test(line) && entries.at(-1);
-    if (match) entries.push({ person, group: /grupo/i.test(match[1] ?? ""), text: match[3]! });
+    if (match) entries.push({ person, group: Boolean(match[1]), text: match[3]! });
     if (extra) extra.text += ` ${line.trim()}`;
   }
   const people = entries.flatMap(({ person, text }) => (person ? [[person, text.trim()]] : []));

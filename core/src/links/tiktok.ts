@@ -21,6 +21,7 @@ export const TIKTOK_HOSTS = ["tiktok.com"];
 const MEDIA_HOSTS = [
   "tiktokcdn.com",
   "tiktokcdn-us.com",
+  "tiktokcdn-eu.com",
   "ibyteimg.com",
   "tiktokv.com",
   "muscdn.com",
@@ -89,8 +90,8 @@ async function downloadFormat(info: Info, format: Format) {
     const source = join(dir, "info.json");
     // yt-dlp conserva las cookies y cabeceras de la extracción para la descarga.
     await writeFile(source, JSON.stringify({ ...info, formats: [format] }), { mode: 0o600 });
-    await runYtDlp([
-      "--ignore-config", "--quiet", "--no-warnings", "--no-playlist", "--socket-timeout", "15",
+    const stdout = await runYtDlp([
+      "--ignore-config", "--no-warnings", "--no-progress", "--no-playlist", "--socket-timeout", "15",
       ...DLP_ARGS, "--load-info-json", source, "-f", "best*",
       "--max-filesize", String(LINK_MEDIA_BYTES), "-o", join(dir, "media.%(ext)s"),
     ]).catch((err) => {
@@ -101,7 +102,10 @@ async function downloadFormat(info: Info, format: Format) {
       throw botError(code, "yt-dlp could not download the TikTok media.", err);
     });
     const file = (await readdir(dir)).find((name) => /^media\.(?!(?:part|ytdl)$)[a-z0-9]+$/i.test(name));
-    if (!file) throw botError("clip_failed", "yt-dlp did not return the TikTok media.");
+    if (!file) {
+      if (/max-filesize/i.test(stdout)) throw tooLarge();
+      throw botError("clip_failed", "yt-dlp did not return the TikTok media.");
+    }
     const path = join(dir, file);
     if ((await stat(path)).size > LINK_MEDIA_BYTES) throw tooLarge();
     const ext = file.slice("media.".length);
@@ -138,9 +142,9 @@ async function fromYtDlp(url: URL, retryOnNoMedia = false): Promise<LinkItem[]> 
       downloadFormat(
         info,
         (kind === "audio"
-          ? audio ?? audioVideo ?? video
+          ? audio ?? audioVideo
           : kind === "video"
-            ? chosenVideo ?? video ?? audio
+            ? chosenVideo ?? audio
             : video ?? audio)!,
       ),
     ...(separate ? { audio: { load: () => downloadFormat(info, separate) } } : {}),

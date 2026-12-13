@@ -4,14 +4,14 @@ import {
   type ChatInputCommandInteraction,
   type SlashCommandOptionsOnlyBuilder,
 } from "discord.js";
-import { parseRange, type Range } from "@bots/core/clip";
-import { botError } from "@bots/core/errors";
+import { findMediaLink, parseRange } from "@bots/core/clip";
 import {
   addSourceOptions,
   attachmentFor,
   attachmentLimit,
   FRAMING_ERROR,
   framingOptions,
+  MEDIA_LINK_ERROR,
   mediaFromSource,
   readFraming,
   readMediaSource,
@@ -19,32 +19,26 @@ import {
 } from "../media.ts";
 import type { Command } from "./types.ts";
 
-const rangeOf = (raw: string | null, required: boolean): Range | null => {
-  if (!raw) {
-    if (required) throw botError("clip_range", "Invalid range.");
-    return null;
-  }
-  const range = parseRange(raw);
-  if (!range) throw botError("clip_range", "Invalid range.");
-  return range;
-};
+const RANGE_ERROR = "Rango inválido. Usa algo como 1:30-1:45.";
 
 async function send(
   kind: "video" | "audio",
   interaction: ChatInputCommandInteraction,
-  range: Range | null,
+  rawRange: string | null,
+  requireRange = false,
 ) {
-  const { file, url } = readMediaSource(interaction);
-  if (Boolean(file) === Boolean(url)) {
-    await interaction.reply({ content: SOURCE_ERROR, flags: MessageFlags.Ephemeral });
+  const invalid = async (content: string) => {
+    await interaction.reply({ content, flags: MessageFlags.Ephemeral });
     return false;
-  }
+  };
+  const range = rawRange ? parseRange(rawRange) : null;
+  if ((requireRange || rawRange) && !range) return invalid(RANGE_ERROR);
+  const { file, url } = readMediaSource(interaction);
+  if (Boolean(file) === Boolean(url)) return invalid(SOURCE_ERROR);
+  if (url && !findMediaLink(url)) return invalid(MEDIA_LINK_ERROR);
   const maxBytes = attachmentLimit(interaction);
   const framing = kind === "video" ? readFraming(interaction) : undefined;
-  if (framing?.invalid) {
-    await interaction.reply({ content: FRAMING_ERROR, flags: MessageFlags.Ephemeral });
-    return false;
-  }
+  if (framing?.invalid) return invalid(FRAMING_ERROR);
   const crop = framing?.ratio ? { ratio: framing.ratio, focus: framing.focus } : undefined;
   await interaction.deferReply();
   const media = await mediaFromSource({ file, url }, kind, range, maxBytes, crop);
@@ -74,17 +68,13 @@ const clip: Command = {
   )),
   use: "replies",
   execute: async (interaction) =>
-    send(
-      "video",
-      interaction,
-      rangeOf(interaction.options.getString("rango", true), true),
-    ),
+    send("video", interaction, interaction.options.getString("rango", true), true),
 };
 
 const video: Command = {
   data: framingOptions(withSource(withRange(base("video", "Envía un video completo o recortado.")), "Video adjunto.")),
   use: "replies",
-  execute: async (interaction) => send("video", interaction, rangeOf(interaction.options.getString("rango"), false)),
+  execute: async (interaction) => send("video", interaction, interaction.options.getString("rango")),
 };
 
 const audio: Command = {
@@ -93,12 +83,7 @@ const audio: Command = {
     "Audio o video adjunto.",
   ),
   use: "replies",
-  execute: async (interaction) =>
-    send(
-      "audio",
-      interaction,
-      rangeOf(interaction.options.getString("rango"), false),
-    ),
+  execute: async (interaction) => send("audio", interaction, interaction.options.getString("rango")),
 };
 
 export const mediaCommands: Command[] = [clip, video, audio];

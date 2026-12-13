@@ -8,11 +8,10 @@ import {
 } from "discord.js";
 import pkg from "../../package.json" with { type: "json" };
 import { available, converse, type Image, type Job } from "@bots/core/ai/ai";
-import { startMaintenance } from "@bots/core/ai/maintenance";
+import { startMaintenance } from "@bots/core/ai/memory";
 import texts from "@bots/core/ai/prompts.json" with { type: "json" };
 import { configureAi } from "@bots/core/ai/settings";
-import { overBudget, today } from "@bots/core/ai/spend";
-import { threadIds } from "@bots/core/ai/store";
+import { formatStatus, overBudget } from "@bots/core/ai/spend";
 import { log } from "@bots/core/log";
 import { config, isOwner } from "../config.ts";
 import { fromAttachment } from "../media.ts";
@@ -93,22 +92,29 @@ async function talk(interaction: ChatInputCommandInteraction, last = false) {
     attachment: attachment && !image ? texts.unreadableImage : undefined,
     at: Date.now(),
   };
-  const answer = await converse(job);
-  if (!answer) {
-    await interaction.deleteReply().catch(() => undefined);
-    return false;
-  }
-  const parts = chunks(answer);
-  await interaction.editReply({ content: parts[0]!, allowedMentions: { parse: [] } });
-  for (const part of parts.slice(1)) {
-    try {
-      await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
-    } catch (err) {
-      log.warn("No se pudo enviar el resto de la respuesta de la IA", err);
-      break;
+  try {
+    const answer = await converse(job);
+    if (!answer) {
+      await interaction.deleteReply().catch(() => undefined);
+      return Boolean(job.charged && !job.silent);
     }
+    const parts = chunks(answer);
+    await interaction.editReply({ content: parts[0]!, allowedMentions: { parse: [] } });
+    for (const part of parts.slice(1)) {
+      try {
+        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+      } catch (err) {
+        log.warn("No se pudo enviar el resto de la respuesta de la IA", err);
+        break;
+      }
+    }
+    return true;
+  } catch (err) {
+    if (!job.charged) throw err;
+    log.error("/consciencia falló tras consultar la IA", err);
+    await interaction.editReply({ content: UNAVAILABLE }).catch(() => undefined);
+    return true;
   }
-  return true;
 }
 
 const consciencia: Command = {
@@ -141,15 +147,8 @@ const estado: Command = {
       return false;
     }
     const state = interaction.client?.isReady() ? "CONNECTED" : "sin respuesta";
-    const lines = [`Conexión: ${state}`, `En marcha: ${(process.uptime() / 3600).toFixed(1)} h`];
-    if (config.ai) {
-      const spent = today();
-      lines.push(`Gasto de hoy: ${spent.usd.toFixed(3)} de ${config.ai.dailyBudgetUsd} USD`);
-      lines.push(`Búsquedas: ${spent.searches} de ${config.ai.maxSearchesPerDay ?? "sin límite"}`);
-    } else lines.push("IA: apagada");
-    lines.push(`Versión: ${pkg.version}`);
     await interaction.reply({
-      content: lines.join("\n"),
+      content: formatStatus(state, pkg.version),
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -162,7 +161,7 @@ let started = false;
 export function startConversation() {
   if (started) return;
   started = true;
-  startMaintenance(() => threadIds().filter((id): id is string => Boolean(id)));
+  startMaintenance(() => []);
 }
 
 export const conversationCommands: Command[] = config.ai ? [consciencia, estado] : [estado];

@@ -2,7 +2,7 @@ import { rmSync } from "fs";
 import { join } from "path";
 import type { Message } from "whatsapp-web.js";
 import { maybeFollowUp, withNames } from "../ai/followup.ts";
-import { record } from "../ai/store.ts";
+import { record } from "@bots/core/ai/store";
 import { DATA_DIR, config } from "../config.ts";
 import { log } from "../log.ts";
 import { readJson, writeJson } from "@bots/core/store";
@@ -31,7 +31,7 @@ export type Album = {
   request: Request | null;
   key?: string;
 };
-export type AlbumRef = {
+type AlbumRef = {
   album: string;
   key: string;
   children: { id: string; key: string }[];
@@ -63,6 +63,7 @@ let seenAt = typeof saved.at === "number" ? saved.at : 0;
 let recoverFrom = saved.recoverFrom ??
   (seenAt ? seenAt + (saved.done ? -BOOT_WINDOW_MS : 1) : Date.now() - BOOT_WINDOW_MS);
 const done = new Map<string, number>(Object.entries(saved.done ?? {}));
+const recorded = new Set<string>();
 const albumRefs = saved.albums ?? {};
 const inFlight = new Set<string>();
 let catching: Promise<void> | null = null;
@@ -112,6 +113,7 @@ export function resetSeen() {
   seenAt = 0;
   recoverFrom = Date.now() - BOOT_WINDOW_MS;
   done.clear();
+  recorded.clear();
   albums.clear();
   for (const key of Object.keys(albumRefs)) delete albumRefs[key];
   rmSync(SEEN, { force: true });
@@ -134,7 +136,7 @@ const isHiddenCompanion = (raw: Raw) =>
   raw.viewMode === "HIDDEN" || Boolean(raw.associationType?.endsWith("_DUAL_UPLOAD"));
 
 // message_create también trae lo que envía el propio número: así el dueño usa el bot desde él
-export async function handle(msg: Message) {
+async function handle(msg: Message) {
   const raw = rawOf(msg);
   const id = messageKey(raw.id);
   const waId = messageId(raw.id);
@@ -179,7 +181,9 @@ export async function handle(msg: Message) {
     }
     const found = await route(msg, raw, Boolean(album));
     const text = msg.body?.trim();
-    if (text && config.groups.has(chatId) && (!found || found.command.kind === "conversation")) {
+    if (text && config.groups.has(chatId) && (!found || found.command.kind === "conversation") && !recorded.has(id)) {
+      if (recorded.size >= DONE_MAX) recorded.delete(recorded.values().next().value!);
+      recorded.add(id);
       const name = await namesOf([sender.id]);
       record(chatId, {
         id,
@@ -195,7 +199,7 @@ export async function handle(msg: Message) {
         if (!paired.retry) markDone(id, at);
         return;
       }
-      await maybeFollowUp(msg, raw, sender, chatId);
+      maybeFollowUp(msg, raw, sender, chatId);
       markDone(id, at);
       return;
     }
@@ -225,7 +229,7 @@ export async function catchUp() {
           Number(m.t) >= since &&
           String(m.viewMode ?? "") !== "HIDDEN" &&
           !String(m.associationType ?? "").endsWith("_DUAL_UPLOAD") &&
-          (!m.id.fromMe || Boolean(m.body || m.caption)),
+          (!m.id.fromMe || Boolean(m.body || m.caption || m.directPath || m.quotedStanzaID)),
       );
       return missed
         .sort((a, b) => Number(a.t) - Number(b.t))

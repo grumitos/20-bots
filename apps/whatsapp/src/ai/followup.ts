@@ -8,7 +8,7 @@ import { mentionNames, namesOf, selfId, widOf, type Raw, type Sender } from "../
 import { download, imageType, type MediaData } from "../wa/media.ts";
 import { EXCHANGE_MS, available, converse, escape, loadThread, sessionOpen } from "@bots/core/ai/ai";
 import type { Image, Job } from "@bots/core/ai/ai";
-import * as store from "./store.ts";
+import * as store from "@bots/core/ai/store";
 
 const word = (w: string) => new RegExp(`(?:^|[^\\p{L}])${w}(?:[^\\p{L}]|$)`, "iu");
 const FOLLOW: Route = { command: { kind: "conversation" }, text: "" };
@@ -63,10 +63,13 @@ const authorOf = (raw: Raw) => (raw.id.fromMe ? selfId() : widOf(raw.author ?? r
 
 async function runFollowUp(chatId: string, { items, directed }: Batch) {
   const req: Request = { ...items.at(-1)!, chatId, route: FOLLOW };
-  const said = items.filter(({ msg }) => msg.body?.trim());
-  const names = await namesOf(said.map(({ raw }) => authorOf(raw)));
-  const texts = await Promise.all(said.map(({ msg }) => withNames(msg.body)));
-  const lines = said.map((_, i) => ({ who: names[i] || "Alguien", text: texts[i]! }));
+  let lines: { who: string; text: string }[] | undefined;
+  if (!config.groups.has(chatId)) {
+    const said = items.filter(({ msg }) => msg.body?.trim());
+    const names = await namesOf(said.map(({ raw }) => authorOf(raw)));
+    const texts = await Promise.all(said.map(({ msg }) => withNames(msg.body)));
+    lines = said.map((_, i) => ({ who: names[i] || "Alguien", text: texts[i]! }));
+  }
   const withImage = items.findLast(({ raw }) => imageType(raw));
   const image = withImage ? await loadImage(withImage.raw) : null;
   const [imageBy] = withImage ? await namesOf([authorOf(withImage.raw)]) : [];

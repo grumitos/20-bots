@@ -1,5 +1,5 @@
 import { log } from "../log.ts";
-import { RAW_MAX_AGE_MS, THREAD_IDLE_MS, available, cacheAlive, create, loadThread } from "./ai.ts";
+import { RAW_MAX_AGE_MS, THREAD_IDLE_MS, available, cacheAlive, check, create, loadThread } from "./ai.ts";
 import { oneShot, textOf, threads, withLock, type Thread } from "./ai.ts";
 import { chatBlock, digestInput, foldInput, oneLine, parseConsolidation } from "./prompts.ts";
 import { parseDigest, parseFold, forgetText } from "./prompts.ts";
@@ -187,16 +187,24 @@ async function closeIdle(chatId: string) {
   if (thread && Date.now() - thread.lastAt >= THREAD_IDLE_MS) await condense(thread);
 }
 
-export async function tick(chatIds: string[]) {
+async function tick(chatIds: string[]) {
   if (!available() || ticking) return;
   ticking = true;
   const fail = (err: unknown) => log.error("No se pudo cerrar una conversación", err);
   try {
     for (const chatId of new Set([...threads.keys(), ...store.threadIds()]))
-      if (chatId) await withLock(chatId, () => closeIdle(chatId)).catch(fail);
+      await withLock(chatId, () => closeIdle(chatId)).catch(fail);
     store.expire(Date.now());
     if (!overBudget()) for (const chatId of chatIds) await digestSafely(chatId);
   } finally {
     ticking = false;
   }
+}
+
+// Cadencia común: comprobar la clave al arrancar y cerrar/resumir conversaciones cada 2 minutos
+export function startMaintenance(chatIds: () => string[]) {
+  void check();
+  return setInterval(() => {
+    tick(chatIds()).catch((err) => log.error("No se pudo atender la IA", err));
+  }, 120_000);
 }

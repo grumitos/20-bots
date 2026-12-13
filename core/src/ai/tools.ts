@@ -17,7 +17,10 @@ export const scrub = (chat: store.Chat, text: string) =>
 // Las reglas del nombre son del código: solo quien lo puso (o un owner) aprueba el cambio pendiente
 function nameTool(job: Job, input: Input, label: string) {
   const chat = store.chat(job.chatId);
-  if (chat.nameChange && Date.now() - chat.nameChange.at > 24 * 3_600_000) chat.nameChange = null;
+  if (chat.nameChange && Date.now() - chat.nameChange.at > 24 * 3_600_000) {
+    chat.nameChange = null;
+    store.saveChat(job.chatId, chat);
+  }
   const mayDecide = job.isOwner || chat.name?.by === job.userId;
   const save = (text: string) => {
     store.saveChat(job.chatId, chat);

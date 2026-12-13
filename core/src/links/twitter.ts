@@ -1,15 +1,6 @@
-import { botError } from "../errors.ts";
-import { log } from "../log.ts";
 import { fetchJson } from "./guard.ts";
 import type { LinkItem, MediaKind } from "./index.ts";
-import {
-  classifyYtDlp,
-  pickVideos,
-  transientLinkError,
-  ytDlp,
-  ytDlpReason,
-  type Format,
-} from "./ytdlp.ts";
+import { pickVideos, resolveWithFallback, type Format } from "./ytdlp.ts";
 
 export const TWITTER_HOSTS = ["x.com", "twitter.com"];
 const EMBEDS = "cdn.syndication.twimg.com";
@@ -21,12 +12,7 @@ const VIDEOS = ["video.twimg.com"];
 const MP4 = /^https:\/\/video\.twimg\.com\/[^?]+\.mp4(\?|$)/;
 
 type Variant = { content_type?: string; bitrate?: number; url: string };
-type MediaDetail = {
-  type: string;
-  media_url_https: string;
-  original_info?: { width?: number; height?: number };
-  video_info?: { variants?: Variant[] };
-};
+type MediaDetail = { type: string; media_url_https: string; original_info?: { width?: number; height?: number }; video_info?: { variants?: Variant[] } };
 type Tweet = { mediaDetails?: MediaDetail[]; quoted_tweet?: { mediaDetails?: MediaDetail[] } };
 
 export const isTwitterPost = (url: URL) => POST_PATH.test(url.pathname);
@@ -54,8 +40,7 @@ function formatsOf(item: MediaDetail): Format[] {
 // Medios del post o, sin medios propios, los del citado (fotos, GIF y videos)
 async function fromSyndication(id: string, kind?: MediaKind): Promise<LinkItem[]> {
   const token = ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
-  const url = `https://${EMBEDS}/tweet-result?${new URLSearchParams({ id, token })}`;
-  const tweet = await fetchJson<Tweet>(url, [EMBEDS], { "User-Agent": "Googlebot" });
+  const tweet = await fetchJson<Tweet>(`https://${EMBEDS}/tweet-result?${new URLSearchParams({ id, token })}`, [EMBEDS], { "User-Agent": "Googlebot" });
   const media = tweet.mediaDetails?.length ? tweet.mediaDetails : tweet.quoted_tweet?.mediaDetails;
   return (media ?? []).flatMap((item): LinkItem[] => {
     if (item.type === "photo") {
@@ -71,26 +56,15 @@ async function fromSyndication(id: string, kind?: MediaKind): Promise<LinkItem[]
   });
 }
 
-function ytDlpError(err: Error, firstTransient = false) {
-  const reason = ytDlpReason(err);
-  const failure = classifyYtDlp(reason);
-  const retry = failure === "transient" || (failure === "unknown" && firstTransient);
-  const code = retry ? "link_retry" : "twitter";
-  if (/No video|not available|unavailable/i.test(reason)) return botError(code, NO_MEDIA);
-  if (/requires authentication|not authorized|log ?in/i.test(reason)) return botError(code, LOGIN);
-  return botError(code, `yt-dlp: ${reason}`, err);
-}
+const ERRORS: [RegExp, string][] = [[/No video|not available|unavailable/i, NO_MEDIA], [/requires authentication|not authorized|log ?in/i, LOGIN]];
 
-export async function resolveTwitter(link: string, kind?: MediaKind): Promise<LinkItem[]> {
-  const id = new URL(link).pathname.match(POST_PATH)?.[1] ?? "";
-  let firstTransient = false;
-  const found = await fromSyndication(id, kind).catch((err) => {
-    firstTransient = transientLinkError(err);
-    log.warn("Sin medios del post de X", err);
+export const resolveTwitter = (link: string, kind?: MediaKind): Promise<LinkItem[]> =>
+  resolveWithFallback(link, kind, {
+    primary: () => fromSyndication(new URL(link).pathname.match(POST_PATH)?.[1] ?? "", kind),
+    warn: "Sin medios del post de X",
+    providerCode: "twitter",
+    errors: ERRORS,
+    noMedia: NO_MEDIA,
+    accepts: (url) => MP4.test(url),
+    hosts: VIDEOS,
   });
-  if (found?.length) return found.slice(0, 10);
-  const info = await ytDlp(link).catch((err) => Promise.reject(ytDlpError(err, firstTransient)));
-  const urls = pickVideos(info, (url) => MP4.test(url), kind);
-  if (!urls.length) throw botError(firstTransient ? "link_retry" : "twitter", NO_MEDIA);
-  return urls.slice(0, 10).map((url) => ({ url, hosts: VIDEOS }));
-}

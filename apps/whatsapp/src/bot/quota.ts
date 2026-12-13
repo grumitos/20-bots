@@ -4,7 +4,7 @@ import { createQuota, type Limit, type Taken, type Use } from "@bots/core/quota"
 import type { Sender } from "../wa/identity.ts";
 import { isOwner, personRule } from "./access.ts";
 
-export type { Taken, Use } from "@bots/core/quota";
+export type { Use } from "@bots/core/quota";
 
 const engine = createQuota(join(DATA_DIR, "quotas.json"));
 

@@ -23,7 +23,7 @@ type Dates = Partial<Record<"usedAt" | "seenAt" | "activeAt", number>>;
 type Memory = { summary: string; digests: { at: number; text: string }[]; digestAt: number | null };
 export type Chat = Dates & Memory & { name: Name | null; forgotten: Forgotten[] };
 export type ChatState = Chat & { nameChange?: (Name & { at: number }) | null };
-export type User = { names: string[]; notes: string; at?: number };
+type User = { names: string[]; notes: string; at?: number };
 export type LogLine = { t: number; who: string; text: string } & Partial<Line>;
 type Line = { id: string; uid: string; bot: boolean };
 type Saved = { chatId: string; messages: Anthropic.MessageParam[] };
@@ -47,8 +47,11 @@ export const saveThread = (thread: Saved) => writeJson(file("threads", thread.ch
 
 export const dropThread = (chatId: string) => remove(file("threads", chatId));
 
-export const threadIds = () =>
-  list(threadsDir()).map((name) => readJson<Saved | null>(join(threadsDir(), name), null)?.chatId);
+export const threadIds = (): string[] =>
+  list(threadsDir()).flatMap((name) => {
+    const id = readJson<Saved | null>(join(threadsDir(), name), null)?.chatId;
+    return id ? [id] : [];
+  });
 
 export const appendLog = (chatId: string, line: LogLine) => appendLine(logFile(chatId), line);
 

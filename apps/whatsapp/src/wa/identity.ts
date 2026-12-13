@@ -33,7 +33,7 @@ let selfLid: string | undefined;
 
 export const rawOf = (msg: Message) => msg.rawData as Raw;
 
-export const widOf = (w: Wid) => (typeof w === "object" ? `${w.user}@${w.server}` : (w ?? ""));
+export const widOf = (w: Wid) => (w && typeof w === "object" ? `${w.user}@${w.server}` : (w ?? ""));
 
 // Clave persistida para recuperar mensajes y elementos ya procesados.
 export const messageKey = ({ fromMe, remote, id, participant }: Key) =>
@@ -84,6 +84,7 @@ export const namesOf = (ids: string[]) =>
 
 export async function mentionNames(text: string) {
   const users = [...new Set(Array.from(text.matchAll(/@(\d{5,})/g), (match) => match[1]!))];
+  if (!users.length) return new Map<string, string>();
   const names = await namesOf(users.flatMap((user) => [`${user}@lid`, `${user}@c.us`]));
   return new Map(users.map((user, i) => [user, names[2 * i] || names[2 * i + 1] || ""]));
 }

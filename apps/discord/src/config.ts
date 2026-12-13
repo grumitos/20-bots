@@ -1,5 +1,5 @@
 import { existsSync } from "fs";
-import { basename, isAbsolute, join, relative, resolve } from "path";
+import { basename, join } from "path";
 import type { ChatInputCommandInteraction, ContextMenuCommandInteraction } from "discord.js";
 import { parseAi } from "@bots/core/ai/settings";
 import { log } from "@bots/core/log";
@@ -14,6 +14,7 @@ import {
   locale,
   members,
   people,
+  safeAssetPath,
   sections,
   texts,
   timeZone,
@@ -25,26 +26,23 @@ import { createQuota, type Taken, type Use } from "@bots/core/quota";
 import { readJson } from "@bots/core/store";
 import { mediaReplies } from "@bots/core/media-replies";
 
-export type Actor = Pick<
+type Actor = Pick<
   ChatInputCommandInteraction | ContextMenuCommandInteraction,
   "guildId" | "channelId" | "user"
 >;
-export type AssetSection = "stickers" | "audios" | "celebrations";
-export type Reply = { section: (typeof SECTIONS)[number]; value: string };
+type AssetSection = "stickers" | "audios" | "celebrations";
+type Reply = { section: (typeof SECTIONS)[number]; value: string };
 
 export const ROOT = join(import.meta.dir, "..");
 const FILE = join(ROOT, "config.json");
 const ID = /^\d{17,20}$/;
-const WEBP = /\.webp$/i;
-const AUDIO = /\.(?:ogg|opus|mp3|m4a|aac|wav)$/i;
-const AUDIO_SECTIONS = new Set(["audios"]);
 const ASSETS = join(ROOT, "assets");
-const DIRS: Record<AssetSection, string> = {
+const DIRS = {
   stickers: "stickers",
   audios: "audios",
   celebrations: "celebration",
-};
-type Scope = { listed: boolean; people: Record<string, Person>; limits: Limits };
+} as const;
+type Scope = { listed?: boolean; people: Record<string, Person>; limits: Limits };
 let owners = new Set<string>();
 
 const idOf = (value: unknown, path: string) =>
@@ -70,7 +68,7 @@ function scopes(source: unknown, name: string) {
     const entry = isObj(value) ? value : {};
     const path = `${name}.${id}`;
     scopes.set(id, {
-      listed: members(entry, path),
+      ...(entry.members !== undefined ? { listed: members(entry, path) } : {}),
       people: people(entry.people, path, personId, owners),
       limits: limits(entry.limits, path),
     });
@@ -136,8 +134,8 @@ export function mayUse(interaction: Actor) {
   if (isOwner(interaction)) return true;
   const { guild, channel } = scopeOf(interaction);
   const access = personOf(interaction.user.id, channel, guild).access;
-  const scope = channel ?? guild;
-  return scope?.listed ? access === "allow" : access !== "block";
+  const listed = channel?.listed ?? guild?.listed ?? false;
+  return listed ? access === "allow" : access !== "block";
 }
 
 export function take(
@@ -171,13 +169,7 @@ export function replyOf(name: string): Reply | undefined {
 }
 
 export async function readAsset(section: AssetSection, name: string, maxBytes: number) {
-  const extension = AUDIO_SECTIONS.has(section) ? AUDIO : WEBP;
-  if (!extension.test(name)) throw new Error(`Asset no válido: ${section}/${name}`);
-  const root = resolve(ASSETS, DIRS[section]);
-  const file = resolve(root, name);
-  const relativePath = relative(root, file);
-  if (!relativePath || relativePath.startsWith("..") || isAbsolute(relativePath))
-    throw new Error(`Ruta de asset no válida: ${section}/${name}`);
+  const file = safeAssetPath(ASSETS, DIRS[section], name);
   const asset = Bun.file(file);
   if (!asset.size || asset.size > maxBytes) throw new Error(`Asset fuera del límite: ${section}/${name}`);
   return { data: Buffer.from(await asset.arrayBuffer()), name: basename(file) };

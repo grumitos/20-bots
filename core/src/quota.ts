@@ -5,7 +5,7 @@ import type { Limit } from "./config.ts";
 export type { Limit } from "./config.ts";
 export type Use = "replies" | "conversation";
 export type Taken = { windows: { key: string; start: number }[]; last: boolean };
-export type Quota = { resetAt: Date; hours: number };
+type Quota = { resetAt: Date; hours: number };
 type Window = { start: number; count: number };
 type Entry = [key: string, limit: Limit | undefined];
 

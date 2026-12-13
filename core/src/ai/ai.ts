@@ -5,7 +5,7 @@ import { aiSettings, aiTimeZone } from "./settings.ts";
 import { oneLine, SILENCE, farewellNotice, memoryBlock, personaBlock } from "./prompts.ts";
 import { userTurn, followUpTurn, type ChatLine } from "./prompts.ts";
 import texts from "./prompts.json" with { type: "json" };
-import { apiError, overBudget, promptTokens, reserve, searchesExhausted, settle } from "./spend.ts";
+import { apiError, overBudget, promptTokens, reserve, searchesExhausted, settle, today } from "./spend.ts";
 import * as store from "./store.ts";
 import { condense } from "./memory.ts";
 import { toolResults } from "./tools.ts";
@@ -262,6 +262,7 @@ async function answer(thread: Thread, job: Job, fresh: boolean): Promise<string 
   const now = Date.now();
   const call = job.kind === "call";
   const before = thread.messages.length;
+  const snapshot = { size: thread.size, lastAt: thread.lastAt, cursor: thread.cursor, images: thread.images };
   const push = (role: Anthropic.MessageParam["role"], content: Content) =>
     thread.messages.push({ role, content });
   const label = labelFor(thread, job);
@@ -282,6 +283,7 @@ async function answer(thread: Thread, job: Job, fresh: boolean): Promise<string 
   if (notices.length) push("system", notices.join("\n"));
   const rollback = () => {
     thread.messages.length = before;
+    Object.assign(thread, snapshot);
     if (closeSearch) thread.searchClosed = false;
     return null;
   };
@@ -346,7 +348,7 @@ async function answer(thread: Thread, job: Job, fresh: boolean): Promise<string 
 
 async function converseLocked(job: Job) {
   const spent = "La IA llegó a su tope de gasto de hoy y no responde hasta mañana.";
-  if (overBudget()) return log.once(`budget-${new Date().toDateString()}`, spent);
+  if (overBudget()) return log.once(`budget-${today().day}`, spent);
   const saved = loadThread(job.chatId);
   const stale = saved && Date.now() - saved.lastAt > THREAD_IDLE_MS;
   const compact = Boolean(saved && (stale || saved.size > COMPACT_TOKENS));
@@ -367,9 +369,11 @@ async function converseLocked(job: Job) {
     }
     // El pensamiento guardado va firmado con el prompt del sistema: con otro prompt, se descarta
     if (/signature/i.test(message)) {
-      for (const m of current.messages)
-        if (Array.isArray(m.content))
-          m.content = m.content.filter((b) => !b.type.includes("thinking"));
+      for (const m of current.messages) {
+        if (!Array.isArray(m.content)) continue;
+        const kept = m.content.filter((b) => !b.type.includes("thinking"));
+        m.content = kept.length ? kept : [{ type: "text", text: "…" }];
+      }
       return answer(current, job, fresh);
     }
     if (!current.web || !/web.?search|server.?tool/i.test(message)) throw err;

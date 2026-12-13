@@ -12,16 +12,14 @@ import {
   people,
   sections,
   timeZone,
-  type Limit,
   type Limits,
   type Obj,
-  type Person,
 } from "@bots/core/config";
 import { readJson } from "@bots/core/store";
 import { mediaReplies } from "@bots/core/media-replies";
-import { parseAi, type AiSettings } from "@bots/core/ai/settings";
+import { parseAi, configureAi, type AiSettings } from "@bots/core/ai/settings";
 
-export { SECTIONS, type Limit, type Limits, type Person } from "@bots/core/config";
+export { SECTIONS, type Person } from "@bots/core/config";
 
 export const ROOT = join(import.meta.dir, "..");
 const FILE = join(ROOT, "config.json");
@@ -77,6 +75,13 @@ export const DATA_DIR = dataDir(ROOT, first?.dataDir);
 setDataDir(DATA_DIR);
 export let config = parse(first ?? {});
 if (!first) log.warn("Sin config.json válido: sin grupos ni owners (ver config.example.json).");
+
+configureAi({
+  dataDir: DATA_DIR,
+  locale: () => config.locale,
+  timeZone: () => config.timeZone,
+  settings: () => config.ai,
+});
 
 export function watchConfig(onChange: () => void) {
   const stamp = () => statSync(FILE, { throwIfNoEntry: false })?.mtimeMs ?? 0;

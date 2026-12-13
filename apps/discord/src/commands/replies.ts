@@ -1,4 +1,4 @@
-import { AttachmentBuilder, SlashCommandBuilder, type ChatInputCommandInteraction } from "discord.js";
+import { AttachmentBuilder, MessageFlags, SlashCommandBuilder, type ChatInputCommandInteraction } from "discord.js";
 import { SECTIONS } from "@bots/core/config";
 import { log } from "@bots/core/log";
 import { createMediaReplyPool, readPoolAsset } from "@bots/core/media-replies";
@@ -35,7 +35,6 @@ async function sendConfigured(interaction: ChatInputCommandInteraction, name: st
   await interaction.deferReply();
   if (reply.section === "textReplies") {
     const sticker = await textSticker(interaction, reply.value);
-    if (sticker.data.length > maxBytes) throw new Error("Sticker fuera del límite de Discord.");
     await interaction.editReply({ files: fileOf(sticker.data, "sticker.webp"), ...NO_MENTIONS });
     return true;
   }
@@ -58,7 +57,14 @@ const celebrar: Command = {
   },
 };
 
-export const replyCommands: Command[] = [celebrar];
+const ping: Command = {
+  data: new SlashCommandBuilder().setName("ping").setDescription("Comprueba que el bot responde."),
+  async execute(interaction) {
+    await interaction.reply({ content: "Pong.", flags: MessageFlags.Ephemeral });
+  },
+};
+
+export const replyCommands: Command[] = [ping, celebrar];
 
 export function configuredReplyCommands(reserved: Set<string>): Command[] {
   const names = new Set([...config.mediaReplies.keys(), ...SECTIONS.flatMap((section) => Object.keys(config[section]))]);

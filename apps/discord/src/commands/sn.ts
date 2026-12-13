@@ -1,23 +1,10 @@
 import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
-import {
-  InteractionContextType,
-  MessageFlags,
-  PermissionFlagsBits,
-  SlashCommandBuilder,
-} from "discord.js";
+import { InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
 import { ffmpeg, withTemp } from "@bots/core/exec";
 import { log } from "@bots/core/log";
 import type { Media } from "@bots/core/media";
-import {
-  fitFilters,
-  frameGeometry,
-  probe,
-  webpInfo,
-  withStickerEncodingSlot,
-  type Focus,
-  type Ratio,
-} from "@bots/core/webp";
+import { fitFilters, frameGeometry, probe, webpInfo, withStickerEncodingSlot, type Focus, type Ratio } from "@bots/core/webp";
 import { readSource, sourceMedia, sourceOptions, STICKER_ERROR } from "./sticker.ts";
 import type { Command } from "./types.ts";
 
@@ -31,22 +18,12 @@ const UNSAFE = /[^\p{L}\p{N} _-]/gu;
 const PNG = "\x89PNG\r\n\x1a\n";
 
 type StickerFile = { data: Buffer; name: "sticker.png" | "sticker.gif" };
-type PngInfo = {
-  width: number;
-  height: number;
-  animated: boolean;
-  seconds: number;
-};
+type PngInfo = { width: number; height: number; animated: boolean; seconds: number };
 
 // Nombre de 2 a 30 caracteres, sin rutas ni controles.
 function stickerName(fileName?: string) {
   const base = fileName?.replace(/\.[^.]+$/, "") ?? "";
-  const clean = base
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .replace(UNSAFE, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const clean = base.normalize("NFKD").replace(/\p{M}/gu, "").replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
   const name = [...clean].slice(0, 30).join("").trim();
   return [...name].length >= 2 ? name : FALLBACK_NAME;
 }
@@ -107,24 +84,14 @@ const within = (seconds: number) => {
   return us > 0 && us <= MAX_SECONDS * 1_000_000;
 };
 
-async function encodeAnimated(
-  input: string,
-  output: string,
-  filters: string[],
-  palette: boolean,
-) {
+async function encodeAnimated(input: string, output: string, filters: string[], palette: boolean) {
   const graph = palette
     ? `[0:v]${filters.join(",")},split[a][b];[a]palettegen=stats_mode=diff:reserve_transparent=1[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:alpha_threshold=128[v]`
     : null;
   await ffmpeg([
-    "-i", input,
-    "-an",
-    "-t", String(MAX_SECONDS),
+    "-i", input, "-an", "-t", String(MAX_SECONDS),
     ...(graph ? ["-filter_complex", graph, "-map", "[v]"] : ["-vf", filters.join(",")]),
-    "-c:v", "apng",
-    "-plays", "0",
-    "-f", "apng",
-    output,
+    "-c:v", "apng", "-plays", "0", "-f", "apng", output,
   ]);
 }
 
@@ -146,31 +113,20 @@ async function render(media: Media, ratio?: Ratio, focus?: Focus): Promise<Stick
       (png
         ? png.width === SIZE && png.height === SIZE && (!png.animated || within(png.seconds))
         : gif
-          ? gif.width === SIZE &&
-            gif.height === SIZE &&
-            info.width === SIZE &&
-            info.height === SIZE &&
-            (!info.animated || within(info.duration))
+          ? gif.width === SIZE && gif.height === SIZE && info.width === SIZE && info.height === SIZE && (!info.animated || within(info.duration))
           : false);
     if (pass) return { data: media.data, name: png ? "sticker.png" : "sticker.gif" };
 
     const geometry = await frameGeometry(input, info, ratio, focus);
-
     if (!info.animated) {
       await ffmpeg([
-        "-i", input,
-        "-an",
-        "-frames:v", "1",
+        "-i", input, "-an", "-frames:v", "1",
         "-vf", [...geometry.crop, ...fitFilters(geometry, info, ratio, SIZE)].join(","),
-        "-c:v", "png",
-        "-pix_fmt", "rgba",
-        output,
+        "-c:v", "png", "-pix_fmt", "rgba", output,
       ]);
       const data = await readFile(output);
       const out = pngInfo(data);
-      if (!out || out.width !== SIZE || out.height !== SIZE || out.animated) {
-        throw new Error("Sticker estático inválido");
-      }
+      if (!out || out.width !== SIZE || out.height !== SIZE || out.animated) throw new Error("Sticker estático inválido");
       return { data, name: "sticker.png" };
     }
 
@@ -179,6 +135,7 @@ async function render(media: Media, ratio?: Ratio, focus?: Focus): Promise<Stick
     const minFps = duration > 0 ? Math.max(1, Math.ceil(2 / Math.min(duration, MAX_SECONDS))) : 2;
     const startFps = Math.max(minFps, Math.min(FPS, Math.round(sourceFps)));
     const middleFps = Math.max(minFps, Math.floor(startFps / 2));
+    const seen = new Set<string>();
     const profiles = [
       { fps: startFps, side: SIZE, palette: false },
       { fps: startFps, side: SIZE, palette: true },
@@ -186,32 +143,17 @@ async function render(media: Media, ratio?: Ratio, focus?: Focus): Promise<Stick
       { fps: minFps, side: SIZE, palette: true },
       { fps: minFps, side: 192, palette: true },
       { fps: minFps, side: 128, palette: true },
-    ].filter(
-      (profile, index, all) =>
-        all.findIndex(
-          (other) =>
-            other.fps === profile.fps &&
-            other.side === profile.side &&
-            other.palette === profile.palette,
-        ) === index,
-    );
+    ].filter(({ fps, side, palette }) => {
+      const key = `${fps}:${side}:${palette}`;
+      return seen.has(key) ? false : (seen.add(key), true);
+    });
 
     for (const profile of profiles) {
-      const filters = [
-        ...geometry.crop,
-        `fps=${profile.fps}`,
-        ...fitFilters(geometry, info, ratio, profile.side, SIZE),
-      ];
+      const filters = [...geometry.crop, `fps=${profile.fps}`, ...fitFilters(geometry, info, ratio, profile.side, SIZE)];
       await encodeAnimated(input, output, filters, profile.palette);
       const data = await readFile(output);
       const out = pngInfo(data);
-      if (
-        data.length <= MAX_BYTES &&
-        out?.width === SIZE &&
-        out.height === SIZE &&
-        out.animated &&
-        within(out.seconds)
-      ) {
+      if (data.length <= MAX_BYTES && out?.width === SIZE && out.height === SIZE && out.animated && within(out.seconds)) {
         return { data, name: "sticker.png" };
       }
     }
@@ -220,17 +162,14 @@ async function render(media: Media, ratio?: Ratio, focus?: Focus): Promise<Stick
 }
 
 const execute: Command["execute"] = async (interaction) => {
+  const reject = async (content: string) => {
+    await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    return false;
+  };
   const guild = interaction.guild;
-  if (!guild || !interaction.memberPermissions?.has(PermissionFlagsBits.CreateGuildExpressions)) {
-    await interaction.reply({ content: STICKER_ERROR, flags: MessageFlags.Ephemeral });
-    return false;
-  }
-
+  if (!guild || !interaction.memberPermissions?.has(PermissionFlagsBits.CreateGuildExpressions)) return reject(STICKER_ERROR);
   const source = readSource(interaction);
-  if (source.problem) {
-    await interaction.reply({ content: source.problem, flags: MessageFlags.Ephemeral });
-    return false;
-  }
+  if (source.problem) return reject(source.problem);
 
   const name = source.file ? stickerName(source.file.name) : FALLBACK_NAME;
   let created = false;
@@ -238,11 +177,7 @@ const execute: Command["execute"] = async (interaction) => {
     await interaction.deferReply();
     const media = await sourceMedia(source);
     const file = await withStickerEncodingSlot(() => render(media, source.ratio, source.focus));
-    await guild.stickers.create({
-      file: { attachment: file.data, name: file.name },
-      name,
-      tags: TAG,
-    });
+    await guild.stickers.create({ file: { attachment: file.data, name: file.name }, name, tags: TAG });
     created = true;
     await interaction.editReply({ content: `Sticker **${name}** creado.` });
     return true;

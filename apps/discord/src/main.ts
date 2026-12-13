@@ -10,7 +10,6 @@ import { log } from "@bots/core/log";
 import type { Taken } from "@bots/core/quota";
 import { conversationCommands, startConversation } from "./commands/conversation.ts";
 import { mediaCommands } from "./commands/media.ts";
-import { ping } from "./commands/ping.ts";
 import { configuredReplyCommands, replyCommands } from "./commands/replies.ts";
 import { sn } from "./commands/sn.ts";
 import { closeBrowser, s, sticker, stickerMessage } from "./commands/sticker.ts";
@@ -23,7 +22,6 @@ type AnyInteraction = SlashInteraction | MenuInteraction;
 type AnyCommand = Command<SlashInteraction> | Command<MenuInteraction>;
 
 const slashCommands: Command<SlashInteraction>[] = [
-  ping,
   sticker,
   s,
   sn,

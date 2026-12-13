@@ -204,7 +204,7 @@ export const SAMPLE_VIDEO = ffmpegBytes([
   "pipe:1",
 ]);
 
-export const SAMPLE_OPUS = ffmpegBytes([
+const SAMPLE_OPUS = ffmpegBytes([
   "-f",
   "lavfi",
   "-i",

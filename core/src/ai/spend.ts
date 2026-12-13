@@ -14,7 +14,7 @@ export const promptTokens = (u: Partial<Anthropic.Usage> = {}) =>
 const searchesOf = (u?: Anthropic.Usage) => u?.server_tool_use?.web_search_requests ?? 0;
 
 // Sin desglose de la caché escrita, todo cuenta como de 1 hora, que es la que se pide
-export function cost(u: Anthropic.Usage) {
+function cost(u: Anthropic.Usage) {
   const hour = u.cache_creation?.ephemeral_1h_input_tokens ?? u.cache_creation_input_tokens ?? 0;
   const five = (u.cache_creation?.ephemeral_5m_input_tokens ?? 0) * PRICE.write5m;
   const input = u.input_tokens * PRICE.input + (u.cache_read_input_tokens ?? 0) * PRICE.read;
@@ -32,7 +32,7 @@ const searchCap = () => aiSettings()?.maxSearchesPerDay ?? Infinity;
 
 // La estimación es conservadora, pero el uso real puede desviarse:
 // sirve para no arrancar llamadas que no caben, no como tope de factura absoluto.
-export type Reservation = { usd: number; search: boolean; settled?: boolean };
+type Reservation = { usd: number; search: boolean; settled?: boolean };
 
 // Decide y reserva en el mismo paso síncrono: dos peticiones no consumen a la vez el mismo saldo
 export function reserve(prompt: number, out: number, search = false): Reservation | null {
@@ -72,4 +72,16 @@ export function apiError(err: unknown) {
   const timeout = err instanceof Error && /timeout|abort/i.test(err.name);
   const code = timeout ? "ai_timeout" : `ai_${status ?? "error"}`;
   return botError(code, "Falló la API de Anthropic", err);
+}
+
+export function formatStatus(state: string, version: string) {
+  const ai = aiSettings();
+  const lines = [`Conexión: ${state}`, `En marcha: ${(process.uptime() / 3600).toFixed(1)} h`];
+  if (ai) {
+    const spent = today();
+    lines.push(`Gasto de hoy: ${spent.usd.toFixed(3)} de ${ai.dailyBudgetUsd} USD`);
+    lines.push(`Búsquedas: ${spent.searches} de ${ai.maxSearchesPerDay ?? "sin límite"}`);
+  } else lines.push("IA: apagada");
+  lines.push(`Versión: ${version}`);
+  return lines.join("\n");
 }

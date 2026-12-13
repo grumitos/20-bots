@@ -18,11 +18,11 @@ export type MediaStream = {
   disposition?: { attached_pic?: number };
 };
 
-export async function probeMedia(path: string) {
+export async function probeMedia(path: string, inputArgs: string[] = []) {
   const args = [
     "-v", "error",
     "-show_entries", "stream=index,codec_type,codec_name,width,height,pix_fmt,bit_rate,avg_frame_rate,r_frame_rate,sample_aspect_ratio,nb_frames,duration:stream_disposition=attached_pic:format=duration,format_name:format_tags=major_brand",
-    "-of", "json", path,
+    "-of", "json", ...inputArgs, path,
   ];
   return JSON.parse(await run("ffprobe", args, 30_000)) as {
     streams?: MediaStream[];

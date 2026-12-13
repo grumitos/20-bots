@@ -1,12 +1,13 @@
 import { readdir, readFile } from "fs/promises";
-import { isAbsolute, join, relative, resolve } from "path";
+import { join } from "path";
 import type { Message } from "whatsapp-web.js";
 import pkg from "../../package.json" with { type: "json" };
 import { loadImage, talk, withNames } from "../ai/followup.ts";
 import texts from "@bots/core/ai/prompts.json" with { type: "json" };
-import { today } from "../ai/store.ts";
+import { formatStatus } from "@bots/core/ai/spend";
 import { DATA_DIR, ROOT, config } from "../config.ts";
-import { botError, errorDetail } from "@bots/core/errors";
+import { safeAssetPath } from "@bots/core/config";
+import { errorDetail } from "@bots/core/errors";
 import { log } from "../log.ts";
 import { findLink, linkMedia, type Link, type LinkItem, type MediaKind } from "@bots/core/links";
 import { isPermanentHttp } from "@bots/core/links/ytdlp";
@@ -32,18 +33,12 @@ import { enqueue, quotedId, react, send, type SendOptions } from "../wa/send.ts"
 import { isOwner } from "./access.ts";
 import type { Command } from "./commands.ts";
 import {
-  MAX_CATCHUP_MS,
-  PENDING_TTL_MS,
-  getAlbum,
-  isDone,
-  markDone,
-  readAlbumRef,
-  writeAlbumRef,
-  type Album,
+  MAX_CATCHUP_MS, PENDING_TTL_MS, getAlbum, isDone, markDone, readAlbumRef, writeAlbumRef, type Album,
 } from "./handle.ts";
 import { limitNotice, refund, take, type Use } from "./quota.ts";
 import type { Route } from "./route.ts";
 
+type AudioSource = AudioTrack | (() => Promise<Media>);
 type Base = { msg: Message; raw: Raw; chatId: string; sender: Sender; route: Route };
 type Extra = {
   quote?: string;
@@ -51,7 +46,7 @@ type Extra = {
   noRefund?: boolean;
   retry?: boolean;
   album?: Album;
-  audioLoad?: AudioTrack | (() => Promise<Media>);
+  audioLoad?: AudioSource;
 };
 export type Request = Base & Extra;
 type Options = SendOptions;
@@ -59,9 +54,7 @@ type Make = (last: boolean) => Promise<string | Media | null>;
 type Sent = (id: string | null) => void;
 type Delivery = { kind: "sent"; id: string } | { kind: "skipped" | "uncertain" };
 type Visual = { key?: string; load: () => Promise<Media>; ref?: string };
-type PendingSource =
-  | { need: "audio"; visuals: Visual[] }
-  | { need: "visual"; audio: AudioTrack };
+type PendingSource = { need: "audio"; visuals: Visual[] } | { need: "visual"; audio: AudioTrack };
 type PendingAudio = PendingSource & {
   at: number;
   ratio?: Ratio;
@@ -81,52 +74,43 @@ const AUDIO_LIMIT = `Máximo ${MAX_MEDIA_AUDIO_SECONDS / 60} min.`;
 const STICKER: Options = { sendMediaAsSticker: true };
 const pendingAudio = new Map<string, PendingAudio>();
 const PERMANENT_ERRORS = new Set([
-  "media_expired",
-  "media_download",
-  "clip_no_video",
-  "clip_no_audio",
-  "clip_range",
-  "clip_long",
-  "clip_large",
-  "clip_live",
-  "clip_permanent",
-  "sticker_size",
-  "audio_sticker_unsupported",
-  "link_host",
-  "link_redirects",
-  "link_size",
-  "twitter",
-  "tiktok",
-  "instagram",
-  "youtube",
-  "ai_401",
-  "ai_403",
-  "ai_404",
+  "media_expired", "media_download", "clip_no_video", "clip_no_audio", "clip_range", "clip_long",
+  "clip_large", "clip_live", "clip_permanent", "sticker_size", "audio_sticker_unsupported",
+  "link_host", "link_redirects", "link_size", "twitter", "tiktok", "instagram", "youtube",
 ]);
 
 function isPermanentError(err: unknown) {
   const e = err as { code?: string; message?: string };
   if (e?.code && PERMANENT_ERRORS.has(e.code)) return true;
+  if (e?.code?.startsWith("ai_")) {
+    const code = Number(e.code.slice(3));
+    return Number.isFinite(code) && isPermanentHttp(code);
+  }
   if (e?.code === "link_http" || e?.code === "media_http") {
-    const code = Number(e.message?.match(/HTTP (\d+)/)?.[1] ?? 0);
-    return isPermanentHttp(code);
+    return isPermanentHttp(Number(e.message?.match(/HTTP (\d+)/)?.[1] ?? 0));
   }
   return false;
 }
 
 const pendingKey = (chatId: string, sender: Sender) => `${chatId}:${sender.key}`;
+const isExpired = (at: number, hasReply: boolean) => Date.now() - at > (hasReply ? MAX_CATCHUP_MS : PENDING_TTL_MS);
 
 function peekPending(chatId: string, sender: Sender) {
-  const now = Date.now();
   for (const [key, entry] of pendingAudio) {
-    if (now - entry.at > (entry.replyKey ? MAX_CATCHUP_MS : PENDING_TTL_MS)) pendingAudio.delete(key);
+    if (isExpired(entry.at, Boolean(entry.replyKey))) pendingAudio.delete(key);
   }
   return pendingAudio.get(pendingKey(chatId, sender));
 }
 
 function clearPending(req: Request) {
-  pendingAudio.delete(pendingKey(req.chatId, req.sender));
+  const key = pendingKey(req.chatId, req.sender);
+  pendingAudio.delete(key);
+  if (readAlbumRef(key)) writeAlbumRef(key, null);
 }
+
+const clearIfSame = (req: Request, entry: PendingAudio | undefined) => {
+  if (entry && !req.retry && pendingAudio.get(pendingKey(req.chatId, req.sender)) === entry) clearPending(req);
+};
 
 // Única ficha serializable del álbum que espera audio: hijos por id, sin medios.
 function persistAlbum(chatId: string, senderKey: string, entry: PendingAudio & { need: "audio" }) {
@@ -151,19 +135,15 @@ async function rawById(id: string) {
   return rawOf(msg);
 }
 
-async function albumChild(id: string) {
-  return download(await rawById(id));
-}
+const albumChild = async (id: string) => download(await rawById(id));
 
 function albumPending(chatId: string, sender: Sender, albumId?: string) {
   const key = pendingKey(chatId, sender);
   const entry = peekPending(chatId, sender);
-  if (entry) {
-    return !albumId || (entry.need === "audio" && entry.album?.id === albumId) ? entry : undefined;
-  }
+  if (entry) return !albumId || (entry.need === "audio" && entry.album?.id === albumId) ? entry : undefined;
   const ref = readAlbumRef(key);
   if (!ref || (albumId && ref.album !== albumId)) return undefined;
-  if (Date.now() - ref.at > (ref.reply ? MAX_CATCHUP_MS : PENDING_TTL_MS)) {
+  if (isExpired(ref.at, Boolean(ref.reply))) {
     writeAlbumRef(key, null);
     return undefined;
   }
@@ -181,12 +161,7 @@ function albumPending(chatId: string, sender: Sender, albumId?: string) {
   return restored;
 }
 
-function mergeAlbumVisuals(
-  chatId: string,
-  senderKey: string,
-  entry: PendingAudio & { need: "audio" },
-  visuals: Visual[],
-) {
+function mergeAlbumVisuals(chatId: string, senderKey: string, entry: PendingAudio & { need: "audio" }, visuals: Visual[]) {
   let changed = false;
   for (const visual of visuals) {
     if (visual.key && entry.visuals.some(({ key }) => key === visual.key)) continue;
@@ -206,7 +181,7 @@ async function quotedInput(req: Request) {
   const wantsAudio = req.route.audio || req.route.command.kind === "audio";
   const missingSound = wantsAudio && known?.type === "sticker" && !hasAudio(known);
   if ((!missingSound && hasAttachment(known)) || known?.type === "album" || (known?.type === "chat" && known.body)) return known;
-  if (!req.quote || req.quote === messageId(req.raw.id)) return known;
+  if (!req.quote) return known;
   const resolved = await client.getMessageById(req.quote).catch((err) => {
     log.warn("No se pudo recuperar el mensaje citado", err);
     return null;
@@ -233,8 +208,7 @@ async function deliver(req: Request, content: string | Media, options: Options):
 export function reply(req: Request, use: Use, prepare: Make, options: Options = {}, sent?: Sent): Promise<Delivery> {
   const taken = take(use, req.chatId, req.sender);
   if ("resetAt" in taken) {
-    if (use === "conversation") return Promise.resolve({ kind: "skipped" });
-    return noticeOnce(req, limitNotice(taken));
+    return use === "conversation" ? Promise.resolve({ kind: "skipped" }) : noticeOnce(req, limitNotice(taken));
   }
   const prepared = Promise.resolve().then(() => prepare(taken.last)).then(
     (payload) => ({ payload }),
@@ -244,10 +218,7 @@ export function reply(req: Request, use: Use, prepare: Make, options: Options = 
     const ready = await prepared;
     let result: Delivery = "kind" in ready ? ready : { kind: "skipped" };
     if ("payload" in ready && ready.payload != null) {
-      result = await deliver(req, ready.payload, {
-        ...options,
-        quotedMessageId: req.quote ?? messageId(req.raw.id),
-      });
+      result = await deliver(req, ready.payload, { ...options, quotedMessageId: messageId(req.raw.id) });
     }
     if (result.kind === "sent" || result.kind === "uncertain") {
       try {
@@ -260,8 +231,8 @@ export function reply(req: Request, use: Use, prepare: Make, options: Options = 
   });
 }
 
-const hint = (req: Request, text: string, quotedMessageId = messageId(req.raw.id)) =>
-  enqueue(req.chatId, () => deliver(req, text, { quotedMessageId }));
+const hint = (req: Request, text: string) =>
+  enqueue(req.chatId, () => deliver(req, text, { quotedMessageId: messageId(req.raw.id) }));
 
 async function noticeOnce(req: Request, text: string): Promise<Delivery> {
   if (req.notified) return { kind: "skipped" };
@@ -278,36 +249,35 @@ async function reactOnce(req: Request, emoji = FLOW_REACTION): Promise<Delivery>
       await react(id, emoji);
       return { kind: "sent", id };
     } catch (err) {
-      return failedDelivery(req, err, "Could not react to a message");
+      log.warn("Could not react to a message", err);
+      return { kind: "skipped" };
     }
   });
 }
 
 async function waitForStickerSource(req: Request, source: PendingSource, ratio = req.route.ratio) {
   const text = source.need === "audio" ? WAITING_AUDIO : WAITING_VISUAL;
-  const direct = req.album || hasMedia(req.raw) || hasAudio(req.raw) || findLink(messageText(req.raw));
   const key = pendingKey(req.chatId, req.sender);
   const album = req.album;
   if (album) album.key ??= messageKey(req.raw.id);
   if (album && source.need === "audio") {
     const found = albumPending(req.chatId, req.sender, album.id);
-    const entry: PendingAudio & { need: "audio" } =
-      found?.need === "audio"
-        ? found
-        : {
-            ...source,
-            visuals: [...source.visuals],
-            at: Date.now(),
-            ratio,
-            focus: req.route.focus,
-            promptId: "",
-            album: { id: album.id, key: album.key! },
-          };
+    const entry: PendingAudio & { need: "audio" } = found?.need === "audio"
+      ? found
+      : {
+          ...source,
+          visuals: [...source.visuals],
+          at: Date.now(),
+          ratio,
+          focus: req.route.focus,
+          promptId: "",
+          album: { id: album.id, key: album.key! },
+        };
     if (found?.need === "audio") mergeAlbumVisuals(req.chatId, req.sender.key, entry, source.visuals);
     else pendingAudio.set(key, entry);
     if (entry.promptId) return;
     album.request = req;
-    const prompt = await hint(req, text, direct ? undefined : req.quote);
+    const prompt = await hint(req, text);
     if (prompt.kind === "sent") {
       entry.promptId = prompt.id;
       persistAlbum(req.chatId, req.sender.key, entry);
@@ -316,53 +286,38 @@ async function waitForStickerSource(req: Request, source: PendingSource, ratio =
     }
     return;
   }
-  const prompt = await hint(req, text, direct ? undefined : req.quote);
+  const prompt = await hint(req, text);
   if (prompt.kind === "sent") {
     pendingAudio.set(key, { ...source, at: Date.now(), ratio, focus: req.route.focus, promptId: prompt.id });
   }
 }
 
-const itemKeyOf = (req: Request, v: Visual, i: number) =>
-  v.key ?? `${messageKey(req.raw.id)}#${i}`;
+const itemKeyOf = (req: Request, v: Visual, i: number) => v.key ?? `${messageKey(req.raw.id)}#${i}`;
 
 const sticker = async (req: Request, load: () => Promise<Media>, key?: string, audio?: AudioTrack, ratio = req.route.ratio) => {
   if (key && isDone(key)) return;
   let exceedsLimits = false;
+  let permanentError = false;
   const result = await reply(
     req,
     "replies",
     async () => toSticker(await load(), ratio, req.route.focus).catch((err) => {
       exceedsLimits = err?.code === "sticker_size";
+      permanentError = !exceedsLimits && isPermanentError(err);
       throw err;
     }),
     audio ? { ...STICKER, stickerAudio: audio } : STICKER,
     () => key && markDone(key),
   );
   if (exceedsLimits) await noticeOnce(req, "No pude generar el sticker dentro de los límites de WhatsApp.");
+  else if (permanentError) await reactOnce(req, ERROR_REACTION);
   return result;
 };
-
-const ASSET_EXT = {
-  stickers: /\.webp$/i,
-  celebration: /\.webp$/i,
-  audios: /\.(?:ogg|opus|mp3|m4a|aac|wav)$/i,
-} as const;
-
-function assetPath(section: keyof typeof ASSET_EXT, name: string) {
-  if (!ASSET_EXT[section].test(name)) throw botError("media_download", `Asset no válido: ${section}/${name}`);
-  const root = resolve(ASSETS, section);
-  const target = resolve(root, name);
-  const rel = relative(root, target);
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
-    throw botError("media_download", `Ruta de asset no válida: ${section}/${name}`);
-  }
-  return target;
-}
 
 const file = async (path: string, mimetype: string) => ({ data: await readFile(path), mimetype });
 
 // Una nota de voz: WhatsApp espera Ogg con Opus y este tipo exacto
-const voiceNote = (name: string) => file(assetPath("audios", name), "audio/ogg; codecs=opus");
+const voiceNote = (name: string) => file(safeAssetPath(ASSETS, "audios", name), "audio/ogg; codecs=opus");
 const runMediaReply = createMediaReplyPool(DATA_DIR);
 
 function mediaReply(req: Request, name: string) {
@@ -375,69 +330,35 @@ function mediaReply(req: Request, name: string) {
     return delivered;
   });
 }
-const authorOf = (req: Request) => (req.raw.id.fromMe ? selfId() : req.sender.id);
 
-export const albumItemKey = (req: Request, item: Raw) =>
-  `${req.album?.key ?? messageKey(req.raw.id)}#${messageKey(item.id)}`;
+const authorOf = (req: Request) => (req.raw.id.fromMe ? selfId() : req.sender.id);
+export const albumItemKey = (req: Request, item: Raw) => `${req.album?.key ?? messageKey(req.raw.id)}#${messageKey(item.id)}`;
 
 // Cola propia del álbum: una clave distinta del destinatario real evita mezclarse con los envíos.
 const serializeAlbum = (album: Album, chatId: string, task: () => Promise<unknown>) =>
   enqueue(`album:${chatId}:${album.id}`, task);
 
-function albumVisuals(
-  req: Request,
-  items: Raw[],
-  prefix = req.album?.key ?? messageKey(req.raw.id),
-): Visual[] {
-  return items.map((item) => ({
-    key: `${prefix}#${messageKey(item.id)}`,
-    ref: messageId(item.id),
-    load: () => download(item),
-  }));
-}
+const visualOf = (item: Raw, prefix: string): Visual => ({
+  key: `${prefix}#${messageKey(item.id)}`,
+  ref: messageId(item.id),
+  load: () => download(item),
+});
 
-async function sendVisuals(req: Request, visuals: Visual[]) {
-  for (const visual of visuals) await sticker(req, visual.load, visual.key);
-}
+const albumVisuals = (req: Request, items: Raw[], prefix = req.album?.key ?? messageKey(req.raw.id)): Visual[] =>
+  items.map((item) => visualOf(item, prefix));
 
 // Las fotos que siguen llegando se suman al mismo pendiente y a su ficha.
-export function adoptAlbumItem(
-  album: Album,
-  msg: Message,
-  raw: Raw,
-  sender: Sender,
-  chatId: string,
-) {
+export function adoptAlbumItem(album: Album, msg: Message, raw: Raw, sender: Sender, chatId: string) {
   const entry = albumPending(chatId, sender, album.id);
   if (entry?.need !== "audio" || !entry.album) return;
   album.key = entry.album.key;
-  mergeAlbumVisuals(chatId, sender.key, entry, [
-    {
-      key: `${album.key}#${messageKey(raw.id)}`,
-      ref: messageId(raw.id),
-      load: () => download(raw),
-    },
-  ]);
-  if (!entry.album.audio) return;
-  const cached = album.request?.audioLoad;
+  mergeAlbumVisuals(chatId, sender.key, entry, [visualOf(raw, album.key)]);
+  if (!entry.album.audio || album.request?.audioLoad) return;
   const audio = entry.album.audio;
   album.request = {
-    msg,
-    raw,
-    chatId,
-    sender,
-    route: {
-      command: { kind: "sticker" },
-      text: "",
-      audio: true,
-      ratio: entry.ratio,
-      focus: entry.focus,
-    },
-    quote: entry.promptId || undefined,
-    album,
-    audioLoad:
-      cached ??
-      (async () => downloadAudio(await rawById(audio))),
+    msg, raw, chatId, sender, album,
+    route: { command: { kind: "sticker" }, text: "", audio: true, ratio: entry.ratio, focus: entry.focus },
+    audioLoad: async () => downloadAudio(await rawById(audio)),
   };
 }
 
@@ -445,22 +366,18 @@ export function requestAlbum(album: Album, req: Request, items?: Raw[]) {
   if (!items) album.request = req;
   const own = req.album === album;
   if (own) album.key ??= messageKey(req.raw.id);
-  const prefix = own ? album.key! : messageKey(req.raw.id);
-  const visuals = albumVisuals(req, items ?? album.items, prefix);
+  const visuals = albumVisuals(req, items ?? album.items, own ? album.key! : messageKey(req.raw.id));
   if (req.route.audio) {
     if (req.audioLoad) {
-      return serializeAlbum(album, req.chatId, async () => {
-        await sendAudioVisuals(req, visuals, req.audioLoad!);
-        album.request = req;
-      });
+      return serializeAlbum(album, req.chatId, () => sendAudioVisuals(req, visuals, album.request?.audioLoad ?? req.audioLoad!));
     }
     const pending = peekPending(req.chatId, req.sender);
-    if (pending?.need === "audio" && pending.album?.id === album.id) {
-      mergeAlbumVisuals(req.chatId, req.sender.key, pending, visuals);
-    }
+    if (pending?.need === "audio" && pending.album?.id === album.id) mergeAlbumVisuals(req.chatId, req.sender.key, pending, visuals);
     return;
   }
-  return serializeAlbum(album, req.chatId, () => sendVisuals(req, visuals));
+  return serializeAlbum(album, req.chatId, async () => {
+    for (const visual of visuals) await sticker(req, visual.load, visual.key);
+  });
 }
 
 async function resolveLinkItems(req: Request, { provider, url }: Link, kind?: MediaKind): Promise<LinkItem[] | null> {
@@ -483,116 +400,95 @@ async function linkStickers(req: Request, link: Link) {
   const visuals = await linkVisuals(req, link);
   if (!visuals) return;
   const base = messageKey(req.raw.id);
-  for (let i = 0; i < visuals.length; i++) {
-    await sticker(req, visuals[i]!.load, `${base}#${i}`);
+  for (let i = 0; i < visuals.length; i++) await sticker(req, visuals[i]!.load, `${base}#${i}`);
+}
+
+async function tryStep<T>(req: Request, task: () => Promise<T>, context: string): Promise<{ value: T } | null> {
+  try {
+    return { value: await task() };
+  } catch (err) {
+    failedDelivery(req, err, context);
+    if (isPermanentError(err)) await reactOnce(req, ERROR_REACTION);
+    return null;
   }
 }
 
-async function sendAudioVisuals(
-  req: Request,
-  visuals: Visual[],
-  audio: AudioTrack | (() => Promise<Media>),
-  ratio = req.route.ratio,
-) {
+async function sendAudioVisuals(req: Request, visuals: Visual[], audio: AudioSource, ratio = req.route.ratio) {
   const entry = peekPending(req.chatId, req.sender);
-  if (visuals.length && visuals.every((visual) => visual.key && isDone(visual.key))) {
-    if (entry && !req.retry && pendingAudio.get(pendingKey(req.chatId, req.sender)) === entry) {
-      clearPending(req);
-    }
+  if (visuals.length && visuals.every((v) => v.key && isDone(v.key))) {
+    clearIfSame(req, entry);
     return;
   }
-  let track: AudioTrack | null;
-  try {
-    track = "seconds" in audio ? audio : await toStickerAudio(await audio());
-  } catch (err) {
-    return failedDelivery(req, err, "Could not prepare sticker audio");
-  }
+  const loaded = await tryStep(
+    req,
+    async () => ("seconds" in audio ? audio : toStickerAudio(await audio())),
+    "Could not prepare sticker audio",
+  );
+  if (!loaded) return;
+  const track = loaded.value;
   if (!visuals.length) {
-    if (!track) return reactOnce(req);
-    return waitForStickerSource(req, { need: "visual", audio: track }, ratio);
+    return track ? waitForStickerSource(req, { need: "visual", audio: track }, ratio) : reactOnce(req);
   }
   if (req.album) req.audioLoad = track ?? undefined;
   if (!track) {
+    if (visuals.some((v) => v.key && isDone(v.key))) {
+      clearIfSame(req, entry);
+      return;
+    }
     return waitForStickerSource(req, { need: "audio", visuals }, ratio);
   }
   for (let i = 0; i < visuals.length; i++) {
     const visual = visuals[i]!;
     await sticker(req, visual.load, itemKeyOf(req, visual, i), track, ratio);
   }
-  if (entry && !req.retry && pendingAudio.get(pendingKey(req.chatId, req.sender)) === entry) clearPending(req);
+  clearIfSame(req, entry);
+}
+
+function runAudio(req: Request, visuals: Visual[], audio: AudioSource, ratio = req.route.ratio) {
+  if (!req.album) return sendAudioVisuals(req, visuals, audio, ratio);
+  req.audioLoad = audio;
+  req.album.request = req;
+  return serializeAlbum(req.album, req.chatId, () => sendAudioVisuals(req, visuals, audio, ratio));
 }
 
 async function linkAudioSource(req: Request, link: Link): Promise<(() => Promise<Media>) | null> {
   const items = await resolveLinkItems(req, link, "audio");
   const first = items?.[0];
-  if (!first) return null;
-  return () => linkMedia(first.audio ?? first, "audio");
+  return first ? () => linkMedia(first.audio ?? first, "audio") : null;
 }
 
 async function linkAudioStickers(req: Request, link: Link) {
   const items = await resolveLinkItems(req, link);
   if (!items?.length) return;
   const base = messageKey(req.raw.id);
-  const pending = items
-    .map((item, i) => ({ item, key: `${base}#${i}` }))
-    .filter(({ key }) => !isDone(key));
+  const visuals: Visual[] = items.map((item, i) => ({ key: `${base}#${i}`, load: () => linkMedia(item) }));
+  if (items[0]!.audio) {
+    return sendAudioVisuals(req, visuals, () => linkMedia(items[0]!.audio!, "audio"));
+  }
+  const pending = visuals.filter(({ key }) => !isDone(key!));
   if (!pending.length) {
     clearPending(req);
     return;
   }
-  const lazyVisuals: Visual[] = pending.map(({ item, key }) => ({
-    key,
-    load: () => linkMedia(item),
-  }));
-  const sharedSource = items[0]?.audio;
-  if (sharedSource) {
-    let shared: AudioTrack | null;
-    try {
-      shared = await toStickerAudio(await linkMedia(sharedSource, "audio"));
-    } catch (err) {
-      failedDelivery(req, err, "Could not prepare sticker audio");
-      return;
-    }
-    if (!shared) {
-      if (pending.length < items.length) {
-        clearPending(req);
-        return;
-      }
-      return waitForStickerSource(req, { need: "audio", visuals: lazyVisuals });
-    }
-    clearPending(req);
-    for (const { item, key } of pending) {
-      await sticker(req, () => linkMedia(item), key, shared);
-    }
-    return;
-  }
   let anyAudio = false;
   let failed = false;
-  for (const { item, key } of pending) {
-    let media: Media;
-    let track: AudioTrack | null;
-    try {
-      media = await linkMedia(item);
-      track = await toStickerAudio(media, MAX_SECONDS);
-    } catch (err) {
-      failedDelivery(req, err, "Could not prepare a response");
-      failed = true;
-      continue;
-    }
-    if (!track) continue;
-    if (!anyAudio) {
-      clearPending(req);
-      anyAudio = true;
-    }
-    await sticker(req, async () => media, key, track);
+  for (const { key, load } of pending) {
+    const loaded = await tryStep(req, async () => {
+      const media = await load();
+      return { media, track: await toStickerAudio(media, MAX_SECONDS) };
+    }, "Could not prepare a response");
+    if (!loaded) { failed = true; continue; }
+    if (!loaded.value.track) continue;
+    if (!anyAudio) { clearPending(req); anyAudio = true; }
+    await sticker(req, async () => loaded.value.media, key, loaded.value.track);
   }
   if (failed || anyAudio) return;
-  if (pending.length < items.length) {
-    clearPending(req);
-    return;
-  }
-  return waitForStickerSource(req, { need: "audio", visuals: lazyVisuals });
+  if (pending.length < items.length) clearPending(req);
+  else return waitForStickerSource(req, { need: "audio", visuals });
 }
+
+const quotedBubble = (req: Request, body: string) => () =>
+  bubble({ authorId: widOf(req.raw.quotedParticipant) || req.chatId, stanzaId: req.raw.quotedStanzaID, body, chatId: req.chatId });
 
 function directAndQuotedVisuals(req: Request, quoted: Raw["quotedMsg"]) {
   const { raw, album, chatId } = req;
@@ -604,25 +500,13 @@ function directAndQuotedVisuals(req: Request, quoted: Raw["quotedMsg"]) {
     : hasMedia(raw)
       ? [{ load: () => download(raw) }]
       : [];
-  if (quotedAlbum?.items.length === 0) {
-    log.warn("Álbum fuera del historial del bot: hay que reenviarlo.");
-  }
+  if (quotedAlbum?.items.length === 0) log.warn("Álbum fuera del historial del bot: hay que reenviarlo.");
   const quotedVisuals: Visual[] = quotedAlbum
     ? albumVisuals(req, quotedAlbum.items, messageKey(raw.id))
     : hasMedia(quoted)
       ? [{ load: () => download(quoted!) }]
       : quoted?.type === "chat" && quoted.body && !quotedLink
-        ? [
-            {
-              load: () =>
-                bubble({
-                  authorId: widOf(raw.quotedParticipant) || chatId,
-                  stanzaId: raw.quotedStanzaID,
-                  body: quoted.body!,
-                  chatId,
-                }),
-            },
-          ]
+        ? [{ load: quotedBubble(req, quoted.body) }]
         : [];
   return { directVisuals, quotedVisuals, bodyLink, quotedLink };
 }
@@ -635,34 +519,20 @@ async function audioStickerOf(req: Request) {
   if (entry && entry.promptId === req.quote && await completePendingAudio(req, entry)) return;
   const { directVisuals, quotedVisuals, bodyLink, quotedLink } = directAndQuotedVisuals(req, quoted);
 
-  if (directVisuals.length && (hasAudio(quoted) || isVideo(quoted) || bodyLink || quotedLink)) {
-    const audio = hasAudio(quoted)
-      ? () => downloadAudio(quoted!)
-      : isVideo(quoted)
-        ? () => download(quoted!)
-        : await linkAudioSource(req, (bodyLink ?? quotedLink)!);
-    if (!audio) return;
-    if (album) {
-      req.audioLoad = audio;
-      album.request = req;
-    }
-    return sendAudioVisuals(req, directVisuals, audio);
-  }
-  if (hasAudio(raw) && (quotedVisuals.length || quotedLink)) {
-    const audio = () => downloadAudio(raw);
-    if (quotedVisuals.length) return sendAudioVisuals(req, quotedVisuals, audio);
-    const visuals = await linkVisuals(req, quotedLink!);
-    if (visuals) return sendAudioVisuals(req, visuals, audio);
-    return;
-  }
-  if (quotedVisuals.length && bodyLink) {
-    const audio = await linkAudioSource(req, bodyLink);
-    if (!audio) return;
-    return sendAudioVisuals(req, quotedVisuals, audio);
-  }
-  if (hasAudio(quoted) && bodyLink) {
-    const visuals = await linkVisuals(req, bodyLink);
-    if (visuals) return sendAudioVisuals(req, visuals, () => downloadAudio(quoted!));
+  const pair: { visuals: Visual[] | Link; audio: (() => Promise<Media>) | Link } | null =
+    directVisuals.length && (hasAudio(quoted) || isVideo(quoted) || bodyLink || quotedLink)
+      ? { visuals: directVisuals, audio: hasAudio(quoted) ? () => downloadAudio(quoted!) : isVideo(quoted) ? () => download(quoted!) : (bodyLink ?? quotedLink)! }
+      : hasAudio(raw) && (quotedVisuals.length || quotedLink)
+        ? { visuals: quotedVisuals.length ? quotedVisuals : quotedLink!, audio: () => downloadAudio(raw) }
+        : quotedVisuals.length && bodyLink
+          ? { visuals: quotedVisuals, audio: bodyLink }
+          : hasAudio(quoted) && bodyLink
+            ? { visuals: bodyLink, audio: () => downloadAudio(quoted!) }
+            : null;
+  if (pair) {
+    const visuals = Array.isArray(pair.visuals) ? pair.visuals : await linkVisuals(req, pair.visuals);
+    const audio = typeof pair.audio === "function" ? pair.audio : await linkAudioSource(req, pair.audio);
+    if (visuals && audio) return runAudio(req, visuals, audio);
     return;
   }
 
@@ -670,36 +540,28 @@ async function audioStickerOf(req: Request) {
   if (link) return linkAudioStickers(req, link);
 
   const visuals = directVisuals.length ? directVisuals : quotedVisuals;
-  const videoItem =
-    directVisuals.length && isVideo(raw)
-      ? raw
-      : !directVisuals.length && isVideo(quoted)
-        ? quoted!
-        : null;
+  const videoItem = !album && directVisuals.length && isVideo(raw) ? raw : !directVisuals.length && isVideo(quoted) ? quoted! : null;
   const stickerItem = directVisuals.length ? raw : quoted;
   if (req.route.ratio && stickerItem?.type === "sticker" && hasAudio(stickerItem)) {
     return sendAudioVisuals(req, visuals, () => downloadAudio(stickerItem));
   }
   if (visuals.length) {
-    if (videoItem) {
+    if (!videoItem) return waitForStickerSource(req, { need: "audio", visuals });
+    const loaded = await tryStep(req, async () => {
       const media = await download(videoItem);
-      const track = await toStickerAudio(media, MAX_SECONDS);
-      if (track) {
-        clearPending(req);
-        return sticker(req, async () => media, itemKeyOf(req, visuals[0]!, 0), track);
-      }
-      return waitForStickerSource(req, { need: "audio", visuals: [{ load: async () => media }] });
+      return { media, track: await toStickerAudio(media, MAX_SECONDS) };
+    }, "Could not prepare sticker audio");
+    if (!loaded) return;
+    const { media, track } = loaded.value;
+    if (track) {
+      clearPending(req);
+      return sticker(req, async () => media, itemKeyOf(req, visuals[0]!, 0), track);
     }
-    return waitForStickerSource(req, { need: "audio", visuals });
+    return waitForStickerSource(req, { need: "audio", visuals: [{ load: async () => media }] });
   }
 
   const audioItem = hasAudio(raw) ? raw : hasAudio(quoted) ? quoted : null;
-  if (audioItem) {
-    const track = await toStickerAudio(await downloadAudio(audioItem));
-    if (!track) return reactOnce(req);
-    return waitForStickerSource(req, { need: "visual", audio: track });
-  }
-
+  if (audioItem) return sendAudioVisuals(req, [], () => downloadAudio(audioItem));
   return reactOnce(req);
 }
 
@@ -713,10 +575,8 @@ async function completePendingAudio(req: Request, entry: PendingAudio) {
   entry.replyKey = key;
   const ratio = req.route.ratio ?? entry.ratio;
   const focus = req.route.focus ?? entry.focus;
-  entry.ratio = ratio;
-  entry.focus = focus;
-  req.route.ratio = ratio;
-  req.route.focus = focus;
+  entry.ratio = req.route.ratio = ratio;
+  entry.focus = req.route.focus = focus;
   if (entry.need === "audio") {
     if (entry.album) entry.album.audio = messageId(raw.id);
     persistAlbum(req.chatId, req.sender.key, entry);
@@ -726,29 +586,16 @@ async function completePendingAudio(req: Request, entry: PendingAudio) {
       if (entry.album) {
         const target = getAlbum(req.chatId, entry.album.id);
         target.key = entry.album.key;
-        target.request = req;
         req.album = target;
-        req.route.ratio = ratio;
-        await serializeAlbum(target, req.chatId, () =>
-          sendAudioVisuals(req, entry.visuals, () => downloadAudio(raw), ratio),
-        );
-      } else {
-        await sendAudioVisuals(req, entry.visuals, () => downloadAudio(raw), ratio);
       }
-    } else if (link) {
-      const visuals = await linkVisuals(req, link);
-      if (visuals) await sendAudioVisuals(req, visuals, entry.audio, ratio);
+      await runAudio(req, entry.visuals, () => downloadAudio(raw), ratio);
     } else {
-      if (album) {
-        req.audioLoad = entry.audio;
-        req.route.ratio = ratio;
-        album.request = req;
-        album.key ??= messageKey(raw.id);
-      }
-      const visuals = album
-        ? albumVisuals(req, album.items, album.key)
-        : [{ load: () => download(raw) }];
-      await sendAudioVisuals(req, visuals, entry.audio, ratio);
+      const visuals = link
+        ? await linkVisuals(req, link)
+        : album
+          ? albumVisuals(req, album.items, (album.key ??= messageKey(raw.id)))
+          : [{ load: () => download(raw) }];
+      if (visuals) await runAudio(req, visuals, entry.audio, ratio);
     }
   } catch (err) {
     failedDelivery(req, err, "Could not complete the audio sticker");
@@ -758,13 +605,7 @@ async function completePendingAudio(req: Request, entry: PendingAudio) {
   return true;
 }
 
-export async function consumePendingAudio(
-  msg: Message,
-  raw: Raw,
-  sender: Sender,
-  chatId: string,
-  album?: Album,
-): Promise<Request | null> {
+export async function consumePendingAudio(msg: Message, raw: Raw, sender: Sender, chatId: string, album?: Album): Promise<Request | null> {
   const entry = albumPending(chatId, sender);
   if (!entry || !raw.quotedMsg) return null;
   const req = await requestOf(msg, raw, sender, { command: { kind: "sticker" }, text: "", audio: true });
@@ -795,8 +636,7 @@ async function stickerOf(req: Request) {
   if (hasAttachment(raw) && raw.type === "document") return sticker(req, () => download(raw), key);
   if (hasAttachment(quoted) && quoted.type === "document") return sticker(req, () => download(quoted), key);
   if (quoted?.type !== "chat" || !quoted.body) return reactOnce(req);
-  const author = { authorId: widOf(raw.quotedParticipant) || chatId, stanzaId: raw.quotedStanzaID };
-  return sticker(req, () => bubble({ ...author, body: quoted.body!, chatId }), key);
+  return sticker(req, quotedBubble(req, quoted.body), key);
 }
 
 async function mediaSource(req: Request, text: string) {
@@ -804,9 +644,7 @@ async function mediaSource(req: Request, text: string) {
   if (link) return link;
   if (hasAttachment(req.raw) || hasAudio(req.raw)) return { attachment: req.raw };
   const quoted = await quotedInput(req);
-  return quoted && (hasAttachment(quoted) || hasAudio(quoted))
-    ? { attachment: quoted }
-    : findMediaLink(messageText(quoted));
+  return quoted && (hasAttachment(quoted) || hasAudio(quoted)) ? { attachment: quoted } : findMediaLink(messageText(quoted));
 }
 
 async function mediaReplyOf(req: Request, kind: "audio" | "video", requireRange = false) {
@@ -814,8 +652,9 @@ async function mediaReplyOf(req: Request, kind: "audio" | "video", requireRange 
   const range = parseRange(text);
   if (requireRange && !range) return reactOnce(req);
   const video = kind === "video";
-  if (range && rangeLength(range) > (video ? MAX_CLIP_SECONDS : MAX_MEDIA_AUDIO_SECONDS))
+  if (range && rangeLength(range) > (video ? MAX_CLIP_SECONDS : MAX_MEDIA_AUDIO_SECONDS)) {
     return hint(req, video ? CLIP_LIMIT : AUDIO_LIMIT);
+  }
   const source = await mediaSource(req, text);
   if (!source) return reactOnce(req);
   const input = "attachment" in source
@@ -850,19 +689,13 @@ async function celebrate(req: Request) {
   const files = names.filter((name) => name.toLowerCase().endsWith(".webp")).sort();
   if (!files.length) return log.warn("No hay stickers de festejo en assets/celebration.");
   const chosen = files[Math.floor(Math.random() * files.length)]!;
-  return sticker(req, () => file(assetPath("celebration", chosen), "image/webp"), `${messageKey(req.raw.id)}#0`);
+  return sticker(req, () => file(safeAssetPath(ASSETS, "celebration", chosen), "image/webp"), `${messageKey(req.raw.id)}#0`);
 }
 
 async function status(req: Request) {
   if (!isOwner(req.sender) || isGroup(req.chatId)) return;
   const state = await connectionState().catch(() => "sin respuesta");
-  const lines = [`Conexión: ${state}`, `En marcha: ${(process.uptime() / 3600).toFixed(1)} h`];
-  if (config.ai) {
-    lines.push(`Gasto de hoy: ${today().usd.toFixed(3)} de ${config.ai.dailyBudgetUsd} USD`);
-    lines.push(`Búsquedas: ${today().searches} de ${config.ai.maxSearchesPerDay ?? "sin límite"}`);
-  } else lines.push("IA: apagada");
-  lines.push(`Versión: ${pkg.version}`);
-  return reply(req, "replies", async () => lines.join("\n"));
+  return reply(req, "replies", async () => formatStatus(state, pkg.version));
 }
 
 async function conversation(req: Request) {
@@ -875,10 +708,8 @@ async function conversation(req: Request) {
   const types = [raw.type, quoted?.type] as (keyof typeof texts.unseen)[];
   const unseen = types.map((type) => texts.unseen[type]).find(Boolean);
   const attachment = withImage ? texts.unreadableImage : unseen;
-  req.quote = messageId(raw.id);
   const at = raw.t ? raw.t * 1000 : Date.now();
-  const seen = { image, attachment: image ? undefined : attachment, msgId: req.quote, at };
-  return talk(req, { kind: "call", text: await withNames(req.route.text), quote, ...seen });
+  return talk(req, { kind: "call", text: await withNames(req.route.text), quote, image, attachment: image ? undefined : attachment, msgId: messageId(raw.id), at });
 }
 
 export const ACTIONS: Record<Command["kind"], (req: Request, value: string) => unknown> = {
@@ -894,7 +725,7 @@ export const ACTIONS: Record<Command["kind"], (req: Request, value: string) => u
   textReplies: (req, body) =>
     sticker(req, () => bubble({ body, authorId: authorOf(req), chatId: req.chatId }), `${messageKey(req.raw.id)}#0`),
   stickers: (req, name) =>
-    sticker(req, () => file(assetPath("stickers", name), "image/webp"), `${messageKey(req.raw.id)}#0`),
+    sticker(req, () => file(safeAssetPath(ASSETS, "stickers", name), "image/webp"), `${messageKey(req.raw.id)}#0`),
   audios: (req, name) => reply(req, "replies", () => voiceNote(name), { sendAudioAsVoice: true }),
   mediaReply,
 };

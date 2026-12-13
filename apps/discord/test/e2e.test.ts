@@ -45,7 +45,10 @@ test("/sticker convierte un PNG adjunto en un WebP de 512×512", async () => {
 
 test("/sticker con proporcion 1:1 recorta un WebP animado transparente", async () => {
   // Dos fotogramas de 400 ms en un lienzo rectangular de 160×90.
-  const input = Buffer.from(await Bun.file(new URL("../../../test/fixtures/transparent-animated.webp", import.meta.url)).arrayBuffer());
+  const input = Buffer.from(
+    "UklGRqIAAABXRUJQVlA4WAoAAAASAAAAnwAAWQAAQU5JTQYAAAAAAAAAAABBTk1GNgAAAAkAAAcAAEAAADwAAJABAANWUDhMHQAAAC9AAA8QDxDzH/MfDDJpm8y/6HrYFdH/AFBVtUcMAEFOTUY4AAAAJgAABwAAQQAAPAAAkAEAAFZQOEwfAAAAL0EADxAPEDH/8x8MM23bWCp/yguHXRH9DwBXVe0jBgA=",
+    "base64",
+  );
   const webp = await attachmentSticker(input, "image/webp", "1:1");
   expect(webpInfo(webp)).toMatchObject({ width: 512, height: 512, animated: true, hasAlpha: true });
 });

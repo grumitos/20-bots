@@ -115,7 +115,7 @@ async function uploadStickerAudio(track: AudioTrack): Promise<StickerAudio> {
 export async function send(chatId: string, content: string | Media, options: SendOptions = {}) {
   const { stickerAudio, ...rest } = options;
   await withTimeout(
-    prepareMessage(Boolean(rest.sendAudioAsVoice) || typeof content !== "string"),
+    prepareMessage(typeof content !== "string"),
     PREPARE_TIMEOUT_MS,
     () => botError("wa_send_timeout", "WhatsApp tardó demasiado en preparar el envío."),
   );
@@ -176,10 +176,15 @@ export async function react(id: string, emoji: string) {
 }
 
 // La cita trae solo el id corto, sin decir si el citado es propio: se busca completo en la página
-export async function quotedId(raw: Raw) {
+export async function quotedId(raw: Raw): Promise<string | undefined> {
   const chatId = chatOf(raw);
-  const author = isGroup(chatId) ? `_${widOf(raw.quotedParticipant)}` : "";
-  const ids = [false, true].map((fromMe) => `${fromMe}_${chatId}_${raw.quotedStanzaID}${author}`);
+  const participant = widOf(raw.quotedParticipant);
+  const author = isGroup(chatId) && participant ? `_${participant}` : "";
+  const ids = [
+    `false_${chatId}_${raw.quotedStanzaID}${author}`,
+    `true_${chatId}_${raw.quotedStanzaID}${author}`,
+    ...(author ? [`true_${chatId}_${raw.quotedStanzaID}`] : []),
+  ];
   const lookup = async (stanzaId: string, chatId: string, ids: string[]) => {
     const { Msg } = window.require("WAWebCollections");
     const known = Msg.getModelsArray().find((m: Loose) =>
@@ -195,5 +200,5 @@ export async function quotedId(raw: Raw) {
     REACT_TIMEOUT_MS,
     () => new Error("wa_quote_timeout"),
   );
-  return (await found.catch(() => null)) ?? messageId(raw.id);
+  return (await found.catch(() => null)) ?? undefined;
 }

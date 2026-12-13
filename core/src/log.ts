@@ -1,7 +1,7 @@
 import { errorDetail } from "./errors.ts";
 
 type Level = "info" | "ok" | "warn" | "error";
-export type Sink = (level: Level, line: string) => void;
+type Sink = (level: Level, line: string) => void;
 
 // Cada app sustituye el sink para dar color, prefijo, archivo y redacción
 let sink: Sink = (level, line) => (level === "error" ? console.error : console.log)(line);

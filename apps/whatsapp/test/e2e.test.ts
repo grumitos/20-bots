@@ -2,7 +2,8 @@ import { beforeEach, expect, test } from "bun:test";
 import { rmSync } from "fs";
 import { join } from "path";
 import type { Message } from "whatsapp-web.js";
-import { saveSpend, today } from "../src/ai/store.ts";
+import { today } from "@bots/core/ai/spend";
+import { saveSpend } from "@bots/core/ai/store";
 import { catchUp, onMessage, resetSeen } from "../src/bot/handle.ts";
 import { resetQuotas } from "../src/bot/quota.ts";
 import { webpInfo } from "@bots/core/webp";
@@ -57,7 +58,10 @@ test("!sticker con una imagen sale como sticker al grupo", async () => {
 }, 30_000);
 
 test("!sticker 1:1 recorta un WebP animado transparente citado", async () => {
-  const input = Buffer.from(await Bun.file(new URL("../../../test/fixtures/transparent-animated.webp", import.meta.url)).arrayBuffer());
+  const input = Buffer.from(
+    "UklGRqIAAABXRUJQVlA4WAoAAAASAAAAnwAAWQAAQU5JTQYAAAAAAAAAAABBTk1GNgAAAAkAAAcAAEAAADwAAJABAANWUDhMHQAAAC9AAA8QDxDzH/MfDDJpm8y/6HrYFdH/AFBVtUcMAEFOTUY4AAAAJgAABwAAQQAAPAAAkAEAAFZQOEwfAAAAL0EADxAPEDH/8x8MM23bWCp/yguHXRH9DwBXVe0jBgA=",
+    "base64",
+  );
   const quoted = message(FRIEND, "", { chat: GROUP, sticker: input });
   await deliver(FRIEND, "!sticker 1:1", { chat: GROUP, quoted });
 

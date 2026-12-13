@@ -17,6 +17,10 @@ import type { Media } from "@bots/core/media";
 import { parseFocus, parseRatio, type Crop } from "@bots/core/webp";
 
 export const SOURCE_ERROR = "Indica un archivo o un enlace, solo uno.";
+export const STICKER_LINK_ERROR =
+  "Enlace no soportado. Sube el archivo o usa TikTok, X, Instagram o un comentario de YouTube.";
+export const MEDIA_LINK_ERROR =
+  "Enlace no soportado. Sube el archivo o usa YouTube, TikTok, X o Instagram.";
 
 const ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export function attachmentLimit(interaction: Pick<ChatInputCommandInteraction, "attachmentSizeLimit">) {
@@ -27,8 +31,7 @@ export function attachmentLimit(interaction: Pick<ChatInputCommandInteraction, "
 const mime = (value: string | null) => value?.split(";")[0]!.trim();
 const tooBig = (maxBytes: number) =>
   botError("discord_size", `El archivo supera ${(maxBytes / 1048576).toFixed(1).replace(/\.0$/, "")} MB.`);
-const invalidLink = () =>
-  botError("discord_link", "Enlace no soportado. Sube el archivo o usa TikTok, X, Instagram o un comentario de YouTube.");
+const invalidLink = (message = STICKER_LINK_ERROR) => botError("discord_link", message);
 const linkOf = (text: string) => {
   const link = findLink(text);
   if (!link) throw invalidLink();
@@ -107,7 +110,7 @@ export async function mediaFromSource(
   const output = { kind, range, maxBytes, crop };
   if (file) return convertMedia({ load: () => fromAttachment(file) }, output);
   const link = findMediaLink(url!);
-  if (!link) throw invalidLink();
+  if (!link) throw invalidLink(MEDIA_LINK_ERROR);
   const input = "youtube" in link ? link : await link.provider.resolve(link.url, kind);
   return convertMedia(input, output);
 }

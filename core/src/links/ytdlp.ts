@@ -1,18 +1,11 @@
+import { botError } from "../errors.ts";
 import { run } from "../exec.ts";
+import { log } from "../log.ts";
 import { SIZE } from "../media.ts";
 import { USER_AGENT } from "./guard.ts";
-import type { MediaKind } from "./index.ts";
+import type { LinkItem, MediaKind } from "./index.ts";
 
-export type Format = {
-  url: string;
-  protocol?: string;
-  filesize?: number;
-  vcodec?: string;
-  acodec?: string;
-  width?: number;
-  height?: number;
-  tbr?: number;
-};
+export type Format = { url: string; protocol?: string; filesize?: number; vcodec?: string; acodec?: string; width?: number; height?: number; tbr?: number };
 export type Info = { _type?: string; entries?: Info[]; formats?: Format[] };
 
 // El motivo es la última línea con "ERROR:" de la salida de yt-dlp, sin ese prefijo
@@ -45,9 +38,7 @@ const PERMANENT =
 export const isPermanentHttp = (status: number) =>
   status >= 400 && status < 500 && status !== 408 && status !== 429;
 
-export type YtDlpFailure = "transient" | "permanent" | "unknown";
-
-export const classifyYtDlp = (reason: string): YtDlpFailure =>
+export const classifyYtDlp = (reason: string): "transient" | "permanent" | "unknown" =>
   TRANSIENT.test(reason) ? "transient" : PERMANENT.test(reason) ? "permanent" : "unknown";
 
 // La primera fuente (embed, página web) falló de una forma que el reintento puede resolver.
@@ -55,11 +46,8 @@ export const classifyYtDlp = (reason: string): YtDlpFailure =>
 export function transientLinkError(err: unknown) {
   const e = err as { name?: string; code?: unknown; message?: string };
   if (e?.name !== "BotError") return true;
-  if (e?.code === "link_http") {
-    const status = Number(e.message?.match(/HTTP (\d+)/)?.[1] ?? 0);
-    return !isPermanentHttp(status);
-  }
-  return false;
+  if (e?.code !== "link_http") return false;
+  return !isPermanentHttp(Number(e.message?.match(/HTTP (\d+)/)?.[1] ?? 0));
 }
 
 const side = (f: Format) => Math.max(f.width ?? 0, f.height ?? 0);
@@ -67,54 +55,69 @@ const rate = (f: Format) => f.tbr ?? side(f);
 const byShortSide = (direction: 1 | -1) => (a: Format, b: Format) =>
   direction * (Math.min(a.width!, a.height!) - Math.min(b.width!, b.height!)) || rate(a) - rate(b);
 
-const withSound = (formats: Format[]) => {
+function knownOf(formats: Format[]) {
   const sound = formats.filter((f) => f.acodec && f.acodec !== "none");
-  return sound.length ? sound : formats;
-};
+  const usable = sound.length ? sound : formats;
+  return { usable, known: usable.filter((f) => f.width && f.height) };
+}
 
 // La variante más chica que llegue a 720 px del lado corto; si ninguna llega, la más grande
 export function pickVideoFormat(formats: Format[]) {
-  const usable = withSound(formats);
-  const known = usable.filter((f) => f.width && f.height);
+  const { usable, known } = knownOf(formats);
   if (!known.length) return usable.reduce((a, b) => (rate(a) <= rate(b) ? a : b));
   const fits = known.filter((f) => Math.min(f.width!, f.height!) >= 720);
-  const pool = fits.length ? fits : known;
-  return [...pool].sort(byShortSide(fits.length ? 1 : -1))[0]!;
+  return [...(fits.length ? fits : known)].sort(byShortSide(fits.length ? 1 : -1))[0]!;
 }
 
 // Para audio sin pista separada: el video más chico que traiga sonido
 export function pickAudioFormat(formats: Format[]) {
-  const usable = withSound(formats);
-  const known = usable.filter((f) => f.width && f.height);
+  const { usable, known } = knownOf(formats);
   if (!known.length) return [...usable].sort((a, b) => rate(a) - rate(b))[0]!;
   return [...known].sort(byShortSide(1))[0]!;
 }
 
 // Por cada entrada: la variante barata de sticker por defecto, o la pedida para video/audio
-export function pickVideos(
-  info: Info,
-  accepts: (url: string) => boolean,
-  kind?: MediaKind,
-): string[] {
+export function pickVideos(info: Info, accepts: (url: string) => boolean, kind?: MediaKind): string[] {
   const posts = info._type === "playlist" ? (info.entries ?? []).filter(Boolean) : [info];
   return posts.flatMap((post) => {
     // Solo archivos directos: un manifiesto HLS/DASH no se puede bajar con guardedFetch
-    const formats = (post.formats ?? []).filter(
-      (f) => (!f.protocol || f.protocol === "https" || f.protocol === "http") && accepts(f.url),
-    );
+    const formats = (post.formats ?? []).filter((f) => (!f.protocol || f.protocol === "https") && accepts(f.url));
     if (kind === "audio") {
-      const audio = formats.findLast(
-        (f) => f.vcodec === "none" && f.acodec && f.acodec !== "none",
-      );
+      const audio = formats.findLast((f) => f.vcodec === "none" && f.acodec && f.acodec !== "none");
       if (audio) return [audio.url];
     }
     const pool = formats.filter((f) => f.vcodec !== "none");
     if (!pool.length) return [];
     if (kind === "video") return [pickVideoFormat(pool).url];
     if (kind === "audio") return [pickAudioFormat(pool).url];
-    const usable = withSound(pool);
+    const { usable } = knownOf(pool);
     const fits = usable.filter((f) => side(f) >= SIZE);
     const score = (f: Format) => (fits.length ? -rate(f) : side(f) * 1e5 + rate(f));
     return [(fits.length ? fits : usable).reduce((a, b) => (score(b) > score(a) ? b : a)).url];
   });
+}
+
+type Fallback = {
+  primary: () => Promise<LinkItem[]>; warn: string; providerCode: string;
+  errors: [RegExp, string][]; noMedia: string; accepts: (url: string) => boolean; hosts: string[];
+};
+
+export async function resolveWithFallback(link: string, kind: MediaKind | undefined, opts: Fallback): Promise<LinkItem[]> {
+  const { primary, warn, providerCode, errors, noMedia, accepts, hosts } = opts;
+  let firstTransient = false;
+  const found = await primary().catch((err) => {
+    firstTransient = transientLinkError(err);
+    log.warn(warn, err);
+  });
+  if (found?.length) return found.slice(0, 10);
+  const info = await ytDlp(link).catch((err) => {
+    const reason = ytDlpReason(err as Error);
+    const failure = classifyYtDlp(reason);
+    const code = failure === "transient" || (failure === "unknown" && firstTransient) ? "link_retry" : providerCode;
+    for (const [pattern, message] of errors) if (pattern.test(reason)) throw botError(code, message);
+    throw botError(code, `yt-dlp: ${reason}`, err);
+  });
+  const urls = pickVideos(info, accepts, kind);
+  if (!urls.length) throw botError(firstTransient ? "link_retry" : providerCode, noMedia);
+  return urls.slice(0, 10).map((url) => ({ url, hosts }));
 }

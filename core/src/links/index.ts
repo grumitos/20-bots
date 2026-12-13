@@ -7,7 +7,7 @@ import { YOUTUBE_HOSTS, isYoutubeComment, resolveYoutubeComment } from "./youtub
 
 // headers: lo que el CDN exige para entregar el archivo (cookies de la página, Referer)
 export type MediaKind = "audio" | "video";
-export type MediaSource =
+type MediaSource =
   | { url: string; hosts: string[]; headers?: Record<string, string> }
   | { load: (kind?: MediaKind) => Promise<Media> };
 export type LinkItem = MediaSource & { audio?: MediaSource };
@@ -21,12 +21,20 @@ const PROVIDERS: (Provider & { accepts?: (url: URL) => boolean })[] = [
   { name: "YouTube", hosts: YOUTUBE_HOSTS, accepts: isYoutubeComment, resolve: resolveYoutubeComment },
 ];
 
-export function findLink(text = ""): Link | null {
+export function* scanUrls(text = ""): Generator<URL> {
   for (const [match] of text.matchAll(/https?:\/\/[^\s<>"]+/gi)) {
     const url = URL.parse(match.replace(/[).,;:!?'*_~\]…]+$/, ""));
-    const host = (h: string) => url?.hostname === h || url?.hostname.endsWith(`.${h}`);
-    const provider = PROVIDERS.find((p) => p.hosts.some(host) && (!p.accepts || p.accepts(url!)));
-    if (url && provider) return { provider, url: url.href };
+    if (!url || url.port) continue;
+    if (url.protocol === "http:") url.protocol = "https:";
+    yield url;
+  }
+}
+
+export function findLink(text = ""): Link | null {
+  for (const url of scanUrls(text)) {
+    const host = (h: string) => url.hostname === h || url.hostname.endsWith(`.${h}`);
+    const provider = PROVIDERS.find((p) => p.hosts.some(host) && (!p.accepts || p.accepts(url)));
+    if (provider) return { provider, url: url.href };
   }
   return null;
 }

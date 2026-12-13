@@ -16,8 +16,8 @@ export function run(command: string, args: string[], timeout = 120_000) {
   });
 }
 
-export const ffmpeg = (args: string[]) =>
-  run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args]);
+export const ffmpeg = (args: string[], timeout = 120_000) =>
+  run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", ...args], timeout);
 
 export async function withTemp<T>(task: (dir: string) => Promise<T>) {
   const dir = await mkdtemp(join(tmpdir(), "bots-"));

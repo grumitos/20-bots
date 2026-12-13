@@ -60,7 +60,7 @@ const GROUP_COLORS = [
 
 let fontCss: string | null = null;
 
-export type Bubble = { body: string; authorId: string; chatId: string; stanzaId?: string };
+type Bubble = { body: string; authorId: string; chatId: string; stanzaId?: string };
 
 async function readInfo({ authorId, chatId, stanzaId }: Bubble, name: string) {
   const call = (module: string, method: string, ...args: unknown[]) =>

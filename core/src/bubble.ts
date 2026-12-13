@@ -3,7 +3,7 @@ import type { Media } from "./media.ts";
 
 const AVATAR_BYTES = 4 * 1024 * 1024;
 
-export type TextPage = {
+type TextPage = {
   setViewport(viewport: { width: number; height: number }): Promise<unknown>;
   setContent(html: string, options?: { waitUntil?: "load" }): Promise<unknown>;
   evaluate<T>(pageFunction: () => T): Promise<T>;

@@ -35,7 +35,7 @@ export function parseFocus(value: string | null | undefined): Focus | undefined 
   const percent = clean.match(/^\[?(\d{1,3})%?\]?$/);
   return percent ? [0.5, Math.min(100, Math.max(0, Number(percent[1]))) / 100] : undefined;
 }
-export type WebpInfo = {
+type WebpInfo = {
   width: number;
   height: number;
   seconds: number;
@@ -180,9 +180,10 @@ export async function probe(input: string, mimetype: string, webp: WebpInfo | nu
 
 // Con x:x se recorta lo visible, como en cualquier imagen con transparencia: las bandas de un
 // sticker o de un PNG no cuentan. Con reset=0, cropdetect da el área mayor de todos los cuadros
-async function visible(input: string) {
+async function visible(input: string, seconds?: number) {
   const find = "format=rgba,alphaextract,cropdetect=skip=0:round=2:reset=0,metadata=print:file=-";
-  const log = await ffmpeg(["-i", input, "-vf", find, "-f", "null", "-"]);
+  const cap = seconds ? ["-t", String(seconds)] : [];
+  const log = await ffmpeg(["-i", input, ...cap, "-vf", find, "-f", "null", "-"]);
   const box: Record<string, number> = {};
   for (const [, key, value] of log.matchAll(/cropdetect\.(\w)=(-?\d+)/g)) box[key!] = Number(value);
   return box.w! > 0 && box.h! > 0 ? [`crop=${box.w}:${box.h}:${box.x}:${box.y}`] : [];
@@ -199,16 +200,17 @@ export async function frameGeometry(
   info: MediaProbe,
   ratio?: Ratio,
   focus?: Focus,
+  seconds?: number,
 ): Promise<FrameGeometry> {
   const [w, h] = ratio ?? [];
-  const area = ratio && info.hasAlpha ? await visible(input) : [];
+  const area = ratio && info.hasAlpha ? await visible(input, info.animated ? seconds : undefined) : [];
   const sar =
     Math.abs(info.sar - 1) > 0.01 ? [`scale=trunc(iw*${info.sar}/2)*2:ih`, "setsar=1"] : [];
   return {
     crop: ratio
       ? [
-          ...sar,
           ...area,
+          ...sar,
           cropFilter(ratio, focus),
         ]
       : sar,
@@ -267,7 +269,7 @@ export async function toWebp(media: Media, profile: Profile, ratio?: Ratio, focu
       const info = await probe(input, media.mimetype, native);
       const videoDetail = fixedCanvas && info.isVideo;
       const limit = info.animated ? profile.bytes.animated : profile.bytes.still;
-      const geometry = await frameGeometry(input, info, ratio, focus);
+      const geometry = await frameGeometry(input, info, ratio, focus, profile.seconds);
       const maxDim = Math.max(info.width, info.height) || profile.size;
       const startSide =
         !fixedCanvas && info.animated && !ratio ? Math.min(profile.size, maxDim) : profile.size;
@@ -289,6 +291,7 @@ export async function toWebp(media: Media, profile: Profile, ratio?: Ratio, focu
       let best: Buffer | undefined;
       let polished = false;
       let forceFps = false;
+      let lastLimit = limit;
 
       for (let attempt = 0; attempt < 6; attempt++) {
         // El lienzo fijo no se encoge: si el ajuste reduce el lado, se reescala al final
@@ -337,6 +340,7 @@ export async function toWebp(media: Media, profile: Profile, ratio?: Ratio, focu
             continue;
           }
         }
+        lastLimit = outputLimit;
         if (size <= outputLimit) {
           data ??= await readFile(output);
           best = data;
@@ -392,7 +396,7 @@ export async function toWebp(media: Media, profile: Profile, ratio?: Ratio, focu
           side = nextSide;
         }
       }
-      throw botError("sticker_size", `No cabe en ${limit / 1024} KB`);
+      throw botError("sticker_size", `No cabe en ${lastLimit / 1024} KB`);
     }),
   );
 }

@@ -3,7 +3,7 @@ import { join } from "path";
 import qrcode from "qrcode-terminal";
 import { ROOT, config, watchConfig } from "./config.ts";
 import { log } from "./log.ts";
-import { startMaintenance } from "@bots/core/ai/maintenance";
+import { startMaintenance } from "@bots/core/ai/memory";
 import { catchUp, onMessage } from "./bot/handle.ts";
 import { updateMembers } from "./bot/members.ts";
 import { client, connectionState } from "./wa/client.ts";

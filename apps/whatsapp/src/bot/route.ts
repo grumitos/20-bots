@@ -1,5 +1,5 @@
 import type { Message } from "whatsapp-web.js";
-import { wasSaid } from "../ai/store.ts";
+import { wasSaid } from "@bots/core/ai/store";
 import { findLink } from "@bots/core/links";
 import { withoutRange } from "@bots/core/clip";
 import { parseFocus, parseRatio, type Focus, type Ratio } from "@bots/core/webp";
@@ -23,7 +23,7 @@ export function isNoise(text: string) {
   return !letters || NOISE.test(letters);
 }
 
-export const hasSource = (raw: Raw, album: boolean) =>
+const hasSource = (raw: Raw, album: boolean) =>
   album ||
   hasMedia(raw) ||
   hasMedia(raw.quotedMsg) ||

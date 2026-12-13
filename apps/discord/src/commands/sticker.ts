@@ -11,7 +11,7 @@ import {
 } from "discord.js";
 import type { Browser } from "puppeteer-core";
 import { imageDataUri, renderText, type TextCard } from "@bots/core/bubble";
-import { linkMedia } from "@bots/core/links";
+import { findLink, linkMedia } from "@bots/core/links";
 import { log } from "@bots/core/log";
 import type { Media } from "@bots/core/media";
 import { toWebp, type Focus, type Profile, type Ratio } from "@bots/core/webp";
@@ -26,6 +26,7 @@ import {
   readFraming,
   readMediaSource,
   SOURCE_ERROR,
+  STICKER_LINK_ERROR,
 } from "../media.ts";
 import type { Command } from "./types.ts";
 
@@ -33,30 +34,19 @@ import type { Command } from "./types.ts";
 const PROFILE: Profile = { size: 512, seconds: 10, fps: 15, bytes: { animated: 1024 * 1024, still: 512 * 1024 } };
 const CARD = { size: 512, margin: 8, maxContent: 440, maxChars: 600 };
 const VISUAL_NAME = /\.(?:png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i;
+const AVATAR_OPTS = { extension: "png", size: 128 } as const;
 export const STICKER_ERROR = "No se pudo crear el sticker.";
 
-type Source = {
-  file: Attachment | null;
-  url: string | null;
-  text: string | null;
-  ratio?: Ratio;
-  focus?: Focus;
-  problem: string;
-};
-
+type Source = { file: Attachment | null; url: string | null; text: string | null; ratio?: Ratio; focus?: Focus; problem: string };
 type ReplyInteraction = ChatInputCommandInteraction | MessageContextMenuCommandInteraction;
 type Loader = () => Promise<Media>;
 type CardAuthor = { name: string; avatarUrl: string; at: Date };
 
 const windows = process.platform === "win32";
+const webpFile = (data: Buffer) => [new AttachmentBuilder(data, { name: "sticker.webp" })];
 
-export function sourceOptions(builder: SlashCommandBuilder) {
-  return framingOptions(addSourceOptions(
-    builder,
-    "Imagen, GIF o video adjunto.",
-    "Enlace de TikTok, X, Instagram o comentario de YouTube.",
-  ));
-}
+export const sourceOptions = (builder: SlashCommandBuilder) =>
+  framingOptions(addSourceOptions(builder, "Imagen, GIF o video adjunto.", "Enlace de TikTok, X, Instagram o comentario de YouTube."));
 
 export function readSource(interaction: ChatInputCommandInteraction, acceptsText = false): Source {
   const { file, url } = readMediaSource(interaction);
@@ -65,49 +55,50 @@ export function readSource(interaction: ChatInputCommandInteraction, acceptsText
   const problem =
     [file, url, text].filter(Boolean).length !== 1
       ? acceptsText ? STICKER_ERROR : SOURCE_ERROR
-      : invalid
-        ? FRAMING_ERROR
-        : "";
+      : url && !findLink(url)
+        ? STICKER_LINK_ERROR
+        : invalid
+          ? FRAMING_ERROR
+          : "";
   return { file, url, text, ratio, focus, problem };
 }
 
 export const sourceMedia = ({ file, url }: Source): Promise<Media> =>
   file ? fromAttachment(file) : fromLink(url!);
 
-const profileFor = (cap: number): Profile => {
-  if (cap >= PROFILE.bytes.animated) return PROFILE;
-  return {
-    ...PROFILE,
-    bytes: {
-      animated: Math.min(PROFILE.bytes.animated, cap),
-      still: Math.min(PROFILE.bytes.still, cap),
-    },
-  };
-};
+const profileFor = (cap: number): Profile =>
+  cap >= PROFILE.bytes.animated
+    ? PROFILE
+    : { ...PROFILE, bytes: { animated: Math.min(PROFILE.bytes.animated, cap), still: Math.min(PROFILE.bytes.still, cap) } };
 
-const loadersOf = async (source: Source): Promise<Loader[]> => {
-  const { file, url } = source;
+const loadersOf = async ({ file, url }: Source): Promise<Loader[]> => {
   if (file) return [() => fromAttachment(file)];
-  const items = await getLinkItems(url!);
   // Cada elemento se carga al enviarlo: el carrusel no retiene medios ya usados.
-  return items.map((item) => () => linkMedia(item));
+  return (await getLinkItems(url!)).map((item) => () => linkMedia(item));
 };
 
 const failure = (interaction: ReplyInteraction) =>
   interaction.editReply({ content: STICKER_ERROR }).catch(() => undefined);
 
+async function runSticker(interaction: ReplyInteraction, task: () => Promise<boolean>) {
+  try {
+    await interaction.deferReply();
+    return await task();
+  } catch (err) {
+    log.warn("/sticker falló", err);
+    await failure(interaction);
+    return false;
+  }
+}
+
 async function deliver(
-  interaction: ReplyInteraction,
-  loaders: Loader[],
-  profile: Profile,
-  ratio?: Ratio,
-  focus?: Focus,
+  interaction: ReplyInteraction, loaders: Loader[], profile: Profile, ratio?: Ratio, focus?: Focus,
 ) {
   let sent = 0;
   for (const load of loaders) {
     try {
       const sticker = await toWebp(await load(), profile, ratio, focus);
-      const files = [new AttachmentBuilder(sticker.data, { name: "sticker.webp" })];
+      const files = webpFile(sticker.data);
       if (sent === 0) await interaction.editReply({ files });
       else await interaction.followUp({ files });
       sent++;
@@ -126,33 +117,19 @@ const execute: Command["execute"] = async (interaction) => {
     await interaction.reply({ content: source.problem, flags: MessageFlags.Ephemeral });
     return false;
   }
-  try {
-    await interaction.deferReply();
+  return runSticker(interaction, async () => {
     if (source.text) {
       const media = await textSticker(interaction, source.text);
-      await interaction.editReply({ files: [new AttachmentBuilder(media.data, { name: "sticker.webp" })] });
+      await interaction.editReply({ files: webpFile(media.data) });
       return true;
     }
-    const loaders = await loadersOf(source);
-    return await deliver(
-      interaction,
-      loaders,
-      profileFor(attachmentLimit(interaction)),
-      source.ratio,
-      source.focus,
-    );
-  } catch (err) {
-    log.warn("/sticker falló", err);
-    await failure(interaction);
-    return false;
-  }
+    return deliver(interaction, await loadersOf(source), profileFor(attachmentLimit(interaction)), source.ratio, source.focus);
+  });
 };
 
 const definition = (name: string) =>
   sourceOptions(
-    new SlashCommandBuilder()
-      .setName(name)
-      .setDescription("Convierte una imagen, GIF o video en un WebP."),
+    new SlashCommandBuilder().setName(name).setDescription("Convierte una imagen, GIF o video en un WebP."),
   ).addStringOption((option) => option.setName("texto").setDescription("Texto para la tarjeta."));
 
 export const sticker: Command = { data: definition("sticker"), use: "replies", execute };
@@ -171,8 +148,10 @@ function systemChrome() {
 
 let browser: Browser | undefined;
 let launching: Promise<Browser> | undefined;
+let closed = false;
 
 async function chromium() {
+  if (closed) throw new Error("El navegador se está cerrando");
   if (browser?.connected) return browser;
   launching ??= (async () => {
     const { default: puppeteer } = await import("puppeteer-core");
@@ -183,6 +162,10 @@ async function chromium() {
       headless: true,
       args: ["--no-sandbox", "--disable-dev-shm-usage", "--hide-scrollbars"],
     });
+    if (closed) {
+      await launched.close().catch(() => undefined);
+      throw new Error("El navegador se está cerrando");
+    }
     launched.once("disconnected", () => {
       if (browser === launched) browser = undefined;
     });
@@ -195,18 +178,21 @@ async function chromium() {
 }
 
 export async function closeBrowser() {
-  const active = browser ?? (launching ? await launching.catch(() => undefined) : undefined);
+  closed = true;
+  const targets = new Set<Browser>();
+  if (browser) targets.add(browser);
   browser = undefined;
-  await active?.close().catch(() => undefined);
+  if (launching) {
+    const started = await launching.catch(() => undefined);
+    if (started) targets.add(started);
+  }
+  await Promise.allSettled([...targets].map((instance) => instance.close()));
 }
 
 const cardDocument = async (author: CardAuthor, avatar: string | null) => {
   const { config } = await import("../config.ts");
   const time = new Intl.DateTimeFormat(config.locale, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZone: config.timeZone,
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: config.timeZone,
   }).format(author.at);
   const picture = avatar
     ? `<img class="avatar" src="${Bun.escapeHTML(avatar)}">`
@@ -245,25 +231,16 @@ async function cardSticker(author: CardAuthor, text: string, limit: number): Pro
   return toWebp(png, profileFor(limit));
 }
 
-export function textSticker(interaction: ChatInputCommandInteraction, text: string): Promise<Media> {
-  return cardSticker(
-    {
-      name: interaction.user.displayName || interaction.user.username,
-      avatarUrl: interaction.user.displayAvatarURL({ extension: "png", size: 128 }),
-      at: new Date(),
-    },
+export const textSticker = (interaction: ChatInputCommandInteraction, text: string): Promise<Media> =>
+  cardSticker(
+    { name: interaction.user.displayName || interaction.user.username, avatarUrl: interaction.user.displayAvatarURL(AVATAR_OPTS), at: new Date() },
     text,
     attachmentLimit(interaction),
   );
-}
 
 const isVisual = (attachment: Attachment) => {
   const type = (attachment.contentType ?? "").split(";")[0]!.trim().toLowerCase();
-  return (
-    (type.startsWith("image/") && type !== "image/svg+xml") ||
-    type.startsWith("video/") ||
-    VISUAL_NAME.test(attachment.name)
-  );
+  return (type.startsWith("image/") && type !== "image/svg+xml") || type.startsWith("video/") || VISUAL_NAME.test(attachment.name);
 };
 
 const messageExecute: Command<MessageContextMenuCommandInteraction>["execute"] = async (interaction) => {
@@ -274,33 +251,22 @@ const messageExecute: Command<MessageContextMenuCommandInteraction>["execute"] =
     await interaction.reply({ content: STICKER_ERROR, flags: MessageFlags.Ephemeral });
     return false;
   }
-  try {
-    await interaction.deferReply();
+  return runSticker(interaction, async () => {
     if (visuals.length) {
-      return await deliver(
-        interaction,
-        visuals.map((visual) => () => fromAttachment(visual)),
-        profileFor(attachmentLimit(interaction)),
-      );
+      return deliver(interaction, visuals.map((visual) => () => fromAttachment(visual)), profileFor(attachmentLimit(interaction)));
     }
     const media = await cardSticker(
       {
         name: target.member?.displayName ?? target.author.displayName ?? target.author.username,
-        avatarUrl:
-          target.member?.displayAvatarURL({ extension: "png", size: 128 }) ??
-          target.author.displayAvatarURL({ extension: "png", size: 128 }),
+        avatarUrl: target.member?.displayAvatarURL(AVATAR_OPTS) ?? target.author.displayAvatarURL(AVATAR_OPTS),
         at: target.createdAt,
       },
       text,
       attachmentLimit(interaction),
     );
-    await interaction.editReply({ files: [new AttachmentBuilder(media.data, { name: "sticker.webp" })] });
+    await interaction.editReply({ files: webpFile(media.data) });
     return true;
-  } catch (err) {
-    log.warn("/sticker falló", err);
-    await failure(interaction);
-    return false;
-  }
+  });
 };
 
 export const stickerMessage: Command<MessageContextMenuCommandInteraction> = {
