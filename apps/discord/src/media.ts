@@ -18,9 +18,9 @@ import { parseFocus, parseRatio, type Crop } from "@bots/core/webp";
 
 export const SOURCE_ERROR = "Indica un archivo o un enlace, solo uno.";
 export const STICKER_LINK_ERROR =
-  "Enlace no soportado. Sube el archivo o usa TikTok, X, Instagram o un comentario de YouTube.";
+  "Enlace no soportado. Sube el archivo o usa TikTok, Douyin, X, Instagram o un comentario de YouTube.";
 export const MEDIA_LINK_ERROR =
-  "Enlace no soportado. Sube el archivo o usa YouTube, TikTok, X o Instagram.";
+  "Enlace no soportado. Sube el archivo o usa YouTube, TikTok, Douyin, X o Instagram.";
 
 const ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export function attachmentLimit(interaction: Pick<ChatInputCommandInteraction, "attachmentSizeLimit">) {

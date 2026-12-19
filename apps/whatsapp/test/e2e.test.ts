@@ -261,6 +261,47 @@ test("comentario de YouTube con adjunto se envía como sticker", async () => {
   expect(errors).toEqual([]);
 }, 30_000);
 
+test("enlace corto de Douyin se resuelve sin marca de agua y sale como sticker animado", async () => {
+  const router = {
+    loaderData: {
+      "video_(id)/page": {
+        videoInfoRes: {
+          item_list: [
+            {
+              video: {
+                play_addr: {
+                  url_list: ["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=test123"],
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  serve("https://v.douyin.com/OXGjGjJfVJQ/", () =>
+    new Response(null, { status: 302, headers: { location: "https://www.iesdouyin.com/share/video/7709813792133997499/?region=PE" } }),
+  );
+  serve("https://www.iesdouyin.com/share/video/7709813792133997499/", () =>
+    new Response(`<script>window._ROUTER_DATA = ${JSON.stringify(router)}</script>`, {
+      headers: { "content-type": "text/html" },
+    }),
+  );
+  serve("https://aweme.snssdk.com/aweme/v1/play/?video_id=test123", () =>
+    new Response(null, { status: 302, headers: { location: "https://v5-dy.zjcdn.com/video.mp4" } }),
+  );
+  serve("https://v5-dy.zjcdn.com/video.mp4", () =>
+    new Response(SAMPLE_VIDEO, { headers: { "content-type": "video/mp4" } }),
+  );
+
+  await deliver(FRIEND, "!sticker https://v.douyin.com/OXGjGjJfVJQ/", { chat: GROUP });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.options.sendMediaAsSticker).toBe(true);
+  const info = webpInfo(Buffer.from((sent[0]!.content as { data: string }).data, "base64"));
+  expect(info).toMatchObject({ width: 512, height: 512, animated: true });
+  expect(errors).toEqual([]);
+}, 30_000);
+
 test("mal uso de comandos reacciona con 😂 sin responder texto", async () => {
   await deliver(FRIEND, "!sticker", { chat: GROUP });
   await deliver(FRIEND, "!clip", { chat: GROUP });

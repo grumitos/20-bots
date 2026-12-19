@@ -58,7 +58,7 @@ const withSource = (builder: SlashCommandOptionsOnlyBuilder, fileDescription: st
   addSourceOptions(
     builder,
     fileDescription,
-    "Enlace de YouTube, TikTok, X o Instagram.",
+    "Enlace de YouTube, TikTok, Douyin, X o Instagram.",
   );
 
 const clip: Command = {

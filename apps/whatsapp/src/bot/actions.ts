@@ -76,7 +76,7 @@ const pendingAudio = new Map<string, PendingAudio>();
 const PERMANENT_ERRORS = new Set([
   "media_expired", "media_download", "clip_no_video", "clip_no_audio", "clip_range", "clip_long",
   "clip_large", "clip_live", "clip_permanent", "sticker_size", "audio_sticker_unsupported",
-  "link_host", "link_redirects", "link_size", "twitter", "tiktok", "instagram", "youtube",
+  "link_host", "link_redirects", "link_size", "twitter", "tiktok", "douyin", "instagram", "youtube",
 ]);
 
 function isPermanentError(err: unknown) {

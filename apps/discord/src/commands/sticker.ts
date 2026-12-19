@@ -46,7 +46,7 @@ const windows = process.platform === "win32";
 const webpFile = (data: Buffer) => [new AttachmentBuilder(data, { name: "sticker.webp" })];
 
 export const sourceOptions = (builder: SlashCommandBuilder) =>
-  framingOptions(addSourceOptions(builder, "Imagen, GIF o video adjunto.", "Enlace de TikTok, X, Instagram o comentario de YouTube."));
+  framingOptions(addSourceOptions(builder, "Imagen, GIF o video adjunto.", "Enlace de TikTok, Douyin, X, Instagram o comentario de YouTube."));
 
 export function readSource(interaction: ChatInputCommandInteraction, acceptsText = false): Source {
   const { file, url } = readMediaSource(interaction);

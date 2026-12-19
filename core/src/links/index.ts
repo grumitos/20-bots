@@ -1,5 +1,6 @@
 import type { Media } from "../media.ts";
 import { guardedFetch, LINK_MEDIA_BYTES } from "./guard.ts";
+import { DOUYIN_HOSTS, isDouyinLink, resolveDouyin } from "./douyin.ts";
 import { INSTAGRAM_HOSTS, isInstagramPost, resolveInstagram } from "./instagram.ts";
 import { TIKTOK_HOSTS, resolveTiktok } from "./tiktok.ts";
 import { TWITTER_HOSTS, isTwitterPost, resolveTwitter } from "./twitter.ts";
@@ -16,6 +17,7 @@ export type Link = { provider: Provider; url: string };
 
 const PROVIDERS: (Provider & { accepts?: (url: URL) => boolean })[] = [
   { name: "TikTok", hosts: TIKTOK_HOSTS, resolve: resolveTiktok },
+  { name: "Douyin", hosts: DOUYIN_HOSTS, accepts: isDouyinLink, resolve: resolveDouyin },
   { name: "Twitter/X", hosts: TWITTER_HOSTS, accepts: isTwitterPost, resolve: resolveTwitter },
   { name: "Instagram", hosts: INSTAGRAM_HOSTS, accepts: isInstagramPost, resolve: resolveInstagram },
   { name: "YouTube", hosts: YOUTUBE_HOSTS, accepts: isYoutubeComment, resolve: resolveYoutubeComment },
