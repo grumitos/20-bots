@@ -102,6 +102,19 @@ type Fallback = {
   errors: [RegExp, string][]; noMedia: string; accepts: (url: string) => boolean; hosts: string[];
 };
 
+type YtDlpErrorOptions = {
+  providerCode: string; retryOnUnknown?: boolean; errors?: [RegExp, string][]; prefix?: string;
+};
+
+export function ytDlpError(err: unknown, opts: YtDlpErrorOptions) {
+  const { providerCode, retryOnUnknown = false, errors = [], prefix = "yt-dlp" } = opts;
+  const reason = ytDlpReason(err as Error);
+  const failure = classifyYtDlp(reason);
+  const code = failure === "transient" || (failure === "unknown" && retryOnUnknown) ? "link_retry" : providerCode;
+  for (const [pattern, message] of errors) if (pattern.test(reason)) return botError(code, message);
+  return botError(code, `${prefix}: ${reason}`, err);
+}
+
 export async function resolveWithFallback(link: string, kind: MediaKind | undefined, opts: Fallback): Promise<LinkItem[]> {
   const { primary, warn, providerCode, errors, noMedia, accepts, hosts } = opts;
   let firstTransient = false;
@@ -111,11 +124,7 @@ export async function resolveWithFallback(link: string, kind: MediaKind | undefi
   });
   if (found?.length) return found.slice(0, 10);
   const info = await ytDlp(link).catch((err) => {
-    const reason = ytDlpReason(err as Error);
-    const failure = classifyYtDlp(reason);
-    const code = failure === "transient" || (failure === "unknown" && firstTransient) ? "link_retry" : providerCode;
-    for (const [pattern, message] of errors) if (pattern.test(reason)) throw botError(code, message);
-    throw botError(code, `yt-dlp: ${reason}`, err);
+    throw ytDlpError(err, { providerCode, retryOnUnknown: firstTransient, errors });
   });
   const urls = pickVideos(info, accepts, kind);
   if (!urls.length) throw botError(firstTransient ? "link_retry" : providerCode, noMedia);

@@ -21,9 +21,9 @@ jobs:
           bun-version: 1.4.2
       - name: Instalar FFmpeg 9.1
         env:
-          FFMPEG_RELEASE: autobuild-2026-12-07-13-42
-          FFMPEG_ASSET: ffmpeg-n9.1-12-g79619c55e3-linux64-gpl-9.1.tar.xz
-          FFMPEG_SHA256: 1457804afa34a9fd0b68b1736ca6c76d0c36cb91748e3128e53d32adb2ed4a11
+          FFMPEG_RELEASE: autobuild-2026-12-25-12-42
+          FFMPEG_ASSET: ffmpeg-n9.1-60-g6e8d120833-linux64-gpl-9.1.tar.xz
+          FFMPEG_SHA256: b75c5db7d7af78463d7cf2ef577006f4b63c537eab4ce92a0404e26e87445a41
         run: |
           archive="$RUNNER_TEMP/$FFMPEG_ASSET"
           curl --fail --silent --show-error --location --retry 3 \

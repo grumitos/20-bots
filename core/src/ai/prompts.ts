@@ -64,7 +64,7 @@ export const mentionsTopic = (text: unknown, words: string[]) =>
 
 export function forgetText(text: unknown, words: string[] = [], mention = "") {
   const who = plain(oneLine(mention, 30)).match(/[a-z0-9]+/)?.[0];
-  const unknown = mention.trim() && (!who || /\(\d+\)\s*$/.test(mention));
+  const unknown = mention.trim() && (!who || (!words.length && /\(\d+\)\s*$/.test(mention)));
   if ((!words.length && !who) || unknown) return String(text ?? "");
   const aboutWho = (s: string) => !who || hasWord(s, who, true);
   const aboutTopic = (s: string) => !words.length || words.some((w) => hasWord(s, w));

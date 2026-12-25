@@ -12,6 +12,7 @@ import {
   runYtDlp,
   transientLinkError,
   ytDlp,
+  ytDlpError,
   ytDlpReason,
   type Format,
   type Info,
@@ -118,10 +119,11 @@ async function downloadFormat(info: Info, format: Format) {
 async function fromYtDlp(url: URL, retryOnNoMedia = false): Promise<LinkItem[]> {
   const info = await ytDlp(url.href.replace("/photo/", "/video/"), DLP_ARGS)
     .catch((err) => {
-      const reason = ytDlpReason(err as Error);
-      const failure = classifyYtDlp(reason);
-      const retry = failure === "transient" || (failure === "unknown" && retryOnNoMedia);
-      throw botError(retry ? "link_retry" : "tiktok", `yt-dlp could not resolve the TikTok post: ${reason}`, err);
+      throw ytDlpError(err, {
+        providerCode: "tiktok",
+        retryOnUnknown: retryOnNoMedia,
+        prefix: "yt-dlp could not resolve the TikTok post",
+      });
     });
   const formats = (info.formats ?? []).filter((format) => {
     const media = URL.parse(format.url);

@@ -1,8 +1,6 @@
 import { log } from "../log.ts";
-import { RAW_MAX_AGE_MS, THREAD_IDLE_MS, available, cacheAlive, check, create, loadThread } from "./ai.ts";
-import { oneShot, textOf, threads, withLock, type Thread } from "./ai.ts";
-import { chatBlock, digestInput, foldInput, oneLine, parseConsolidation } from "./prompts.ts";
-import { parseDigest, parseFold, forgetText } from "./prompts.ts";
+import { RAW_MAX_AGE_MS, THREAD_IDLE_MS, available, cacheAlive, check, create, loadThread, oneShot, textOf, threads, withLock, type Thread } from "./ai.ts";
+import { chatBlock, digestInput, foldInput, oneLine, parseConsolidation, parseDigest, parseFold, forgetText } from "./prompts.ts";
 import texts from "./prompts.json" with { type: "json" };
 import { overBudget } from "./spend.ts";
 import * as store from "./store.ts";

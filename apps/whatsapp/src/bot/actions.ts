@@ -82,7 +82,7 @@ const PERMANENT_ERRORS = new Set([
 function isPermanentError(err: unknown) {
   const e = err as { code?: string; message?: string };
   if (e?.code && PERMANENT_ERRORS.has(e.code)) return true;
-  if (e?.code?.startsWith("ai_")) {
+  if (typeof e?.code === "string" && e.code.startsWith("ai_")) {
     const code = Number(e.code.slice(3));
     return Number.isFinite(code) && isPermanentHttp(code);
   }
@@ -709,7 +709,7 @@ async function conversation(req: Request) {
   const unseen = types.map((type) => texts.unseen[type]).find(Boolean);
   const attachment = withImage ? texts.unreadableImage : unseen;
   const at = raw.t ? raw.t * 1000 : Date.now();
-  return talk(req, { kind: "call", text: await withNames(req.route.text), quote, image, attachment: image ? undefined : attachment, msgId: messageId(raw.id), at });
+  return talk(req, { kind: "call", text: await withNames(req.route.text), quote, image, attachment: image ? undefined : attachment, msgId: messageKey(raw.id), at });
 }
 
 export const ACTIONS: Record<Command["kind"], (req: Request, value: string) => unknown> = {
